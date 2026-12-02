@@ -70,7 +70,7 @@ python3 gid.py /path/to/images --verbose
 - `-c`, `--config`: path to config file
 
 ## Configuration Resolution
-1. Start from `Config.DEFAULT_CONFIG` in `gid.py`, which defines the real defaults (model `gpt-6.2-sol`; temperature `1.0`; max tokens `4000`; reasoning effort `medium`; composites disabled; max workers `0`; max image megapixels `10`; prompt defaults).
+1. Start from `Config.DEFAULT_CONFIG` in `gid.py`, which defines the real defaults (model `gpt-6.2-sol`; temperature `1.0`; max tokens `4000`; reasoning effort `medium`; composites disabled; max workers `0`; max image megapixels `16`; prompt defaults).
 2. If a user config file exists, deep-merge it over the code defaults. The first match wins:
    - `--config` path, else `config.json` in the folder being described (for a single image, its folder), else `config.json` next to `gid.py`, else `~/.config/gid/config.json`
    - The current working directory is never searched
@@ -113,9 +113,9 @@ Prompt fields can be inline prompt text or prompt file references. Bare path-lik
   - Skips generated `Described` folders, hidden folders, source-control folders, and common environment/cache folders.
 
 ## Image Preparation (Important)
-- `FileHelper.prepare_image` decides what is uploaded for each image. Most files go up byte for byte. A file is redrawn in memory (never on disk) when it has more than `processing.max_image_megapixels` pixels (default `10`), when its EXIF orientation says the camera stored it turned, or when its format is not JPEG, PNG, WEBP, or a still GIF.
+- `FileHelper.prepare_image` decides what is uploaded for each image. Most files go up byte for byte. A file is redrawn in memory (never on disk) when it has more than `processing.max_image_megapixels` pixels (default `16`), when its EXIF orientation says the camera stored it turned, or when its format is not JPEG, PNG, WEBP, or a still GIF.
 - The frame is always sent whole and in proportion. Never crop, tile, or send portions of an image, and never enlarge one.
-- Why 10 megapixels: the API passes large images to `gpt-5.6` at full size (`detail` is left at its default), and above roughly 12 megapixels the model misplaces and double-counts what is in the frame and reports upright photos as sideways or upside down. Layout was right in every test run at 10 megapixels and below, and fine print read best near 10. On 2026-12-02 `gpt-6.2-sol` got layout and orientation right on 7 of 7 real exhibit photos at 10 megapixels, including one stored upside down; it has not been tested above 10. Re-test before raising it or changing models.
+- Why 16 megapixels: the API passes large images at full size (`detail` is left at its default) and image tokens scale with pixels (about 12k at 10 MP, 19k at 16, 29k at 24.5). `gpt-5.6` misplaced and double-counted things and called upright photos sideways above roughly 12 MP, so the cap used to be 10. On 2026-12-02 eight 24.5 MP exhibit photos (most stored rotated, one upside down) were described twice each by `gpt-6.2-sol` at 10, 16, and full size and by `gpt-6.2-astra` at 10 and full size, then scored against full-resolution reference transcriptions and a blind layout review: no setup made a major layout or rotation error; `gpt-6.2-sol` at 16 had the best text precision and read plaque names best (it spelled an unusual name correctly where 10 MP substituted the common spelling); astra was no better and made more small slips. Frames above 16 are untested beyond 24.5 MP. Re-test before changing the cap or the model.
 - Redrawn photos are sent as JPEG (quality 90, no chroma subsampling); PNG and GIF sources and anything with transparency are sent as PNG. The MIME type comes from the file's contents, not its extension. Pillow reports phone multi-picture JPEGs as `MPO`; those are treated as JPEG.
 - SHA-1 hashes come from the original file bytes, so preparation never affects skip or regenerate decisions.
 

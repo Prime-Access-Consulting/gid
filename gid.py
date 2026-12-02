@@ -97,7 +97,7 @@ EXIF_ORIENTATION_TAG = 0x0112
 EXIF_QUARTER_TURN_ORIENTATIONS = (5, 6, 7, 8)
 # Largest image sent to the model, in megapixels. Bigger images are resampled down to
 # this size as a whole frame. See FileHelper.prepare_image for why.
-DEFAULT_MAX_IMAGE_MEGAPIXELS = 10.0
+DEFAULT_MAX_IMAGE_MEGAPIXELS = 16.0
 # Only this many images are decoded and redrawn at once, to bound memory in large batches.
 IMAGE_REDRAW_SLOTS = BoundedSemaphore(2)
 
@@ -600,13 +600,15 @@ class FileHelper:
         The file's own bytes are sent when the model can take them as they are.
         Otherwise the whole frame is redrawn, for any of three reasons:
 
-        - It has more pixels than the model reads reliably. The API passes a
-          large image through at full size, and in testing with gpt-5.6, frames
-          above about twelve megapixels came back with people and objects
-          misplaced or counted twice, and with upright photos reported as
-          sideways or upside down. Fine print read best near ten megapixels, so
-          larger images are resampled down to max_megapixels. gpt-6.2-sol got
-          layout and orientation right at ten; it is untested above that.
+        - It has more pixels than max_megapixels. The API passes a large image
+          through at full size and charges image tokens in proportion to its
+          pixels. With gpt-5.6, frames above about twelve megapixels came back
+          with people and objects misplaced or counted twice and with upright
+          photos reported as sideways or upside down, so the cap was ten. In a
+          blind review of eight exhibit photos, gpt-6.2-sol and gpt-6.2-astra
+          made none of those errors at 16 or 24.5 megapixels, and gpt-6.2-sol
+          read fine print best at 16, so 16 is the default. Frames above it are
+          untested and cost more.
         - The camera stored it turned and left a rotation note in the EXIF data.
           The API has honored that note in testing, but a redrawn file no
           longer carries it and GID should not depend on it, so the pixels

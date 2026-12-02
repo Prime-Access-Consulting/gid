@@ -241,7 +241,7 @@ The config file is strict JSON. Comments are not allowed in the file itself.
     "no_copy": false,
     "no_composites": true,
     "max_workers": 0,
-    "max_image_megapixels": 10.0,
+    "max_image_megapixels": 16.0,
     "verbose": false
   },
   "output": {
@@ -292,7 +292,7 @@ python3 gid.py --write-sample-config
 
 GID sends each image to the model as a whole frame. Most files are uploaded exactly as they are on disk. A file is redrawn in memory first, without touching the original, in three cases:
 
-- **It is larger than `processing.max_image_megapixels` (default `10`).** The API passes large images through at full size, and above roughly 12 megapixels `gpt-5.6` started to misplace and double-count what is in the frame and to call upright photos sideways or upside down. Fine print read best near 10 megapixels, so larger images are resampled down to that size. `gpt-6.2-sol` placed things correctly and read the orientation right at 10 megapixels; it has not been tested above that. A 24-megapixel phone photo (5712 x 4284) is sent at 3651 x 2738.
+- **It is larger than `processing.max_image_megapixels` (default `16`).** The API passes large images through at full size and charges image tokens in proportion to their pixels. The older `gpt-5.6` misplaced and double-counted things above roughly 12 megapixels, so the limit used to be 10. In a blind review of eight exhibit photos, `gpt-6.2-sol` and `gpt-6.2-astra` made no such errors at 16 or 24.5 megapixels, and `gpt-6.2-sol` read plaque names and other fine print best at 16, so larger images are resampled down to that size. A 24-megapixel phone photo (5712 x 4284) is sent at 4618 x 3464.
 - **The camera stored it turned.** Phone photos held upright are usually stored sideways with an EXIF rotation note. GID turns the pixels upright itself rather than relying on the API to read the note.
 - **The format is not one the API accepts.** BMP and TIFF files are converted, and an animated image is sent as a still of its first frame.
 
