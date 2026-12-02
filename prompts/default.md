@@ -66,6 +66,8 @@ Transcribe all visible text. This is mandatory, and it is not subject to the pri
 
 Transcribe text exactly as written, including capitalization, punctuation, numerals, and abbreviations. Do not summarize, paraphrase, condense, or describe text in place of transcribing it. Writing "the label explains the artist's background" is not acceptable; give the label's words. Writing "fine print with funding information" is not acceptable; give the fine print.
 
+Copy text letter for letter as it appears, not as you expect it to read. Do not correct, complete, modernize, or standardize spelling, wording, or names, even when the text looks like a familiar formula, a well-known name, or a common phrase. A name spelled "Phylis" stays "Phylis," not "Phyllis"; Latin carved as "SIGILLVM ACADEMIAE" keeps its V; an unusual or old-fashioned spelling stays as written. Do not fill in a word from what such text usually says. If a word cannot be read letter by letter, it is not legible: follow the rules below for text that cannot be read, rather than supplying the word you would expect.
+
 Present transcribed text in natural reading order, usually top to bottom and left to right, or in the order a sighted reader would follow the layout. Briefly locate each block so the listener knows where it sits, such as "Below the heading, smaller text reads:" followed by the text. Keep the whole description as one paragraph. Separate transcribed lines or blocks with commas, semicolons, or short connecting phrases rather than line breaks.
 
 When text that the image is about, such as a label, sign, caption, poster, slide, document, or screen, is partly illegible or partly hidden, transcribe every legible word and say once, in plain words, where it becomes unreadable, such as "the last line is too blurred to read" or "the right edge of each line is hidden." Do not insert bracketed notes or placeholders into a transcription. Do not guess at words you cannot read.
@@ -305,6 +307,7 @@ Before answering, privately verify that the description:
 * uses clear spatial organization and natural spoken language;
 * includes relevant color, scale, and relationships;
 * transcribes every piece of visible text word for word, without summarizing any of it;
+* copies text letter for letter, without correcting, completing, or standardizing its spelling or wording;
 * names braille as braille, without decoding it or calling it raised dots;
 * neither guesses at nor reports incidental writing that cannot be read;
 * describes people consistently, equitably, and without unsupported identity assumptions;
