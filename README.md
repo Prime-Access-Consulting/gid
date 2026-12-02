@@ -22,7 +22,7 @@ GID is a Python CLI for generating short, filename-friendly image descriptions a
 ### Prerequisites
 
 - Python 3.7+
-- An OpenAI API key with access to the configured model. The default model ID is `gpt-5.6`.
+- An OpenAI API key with access to the configured model. The default model ID is `gpt-6.2-sol`.
 
 ### Setup
 
@@ -131,7 +131,7 @@ Do not save the workbook as CSV or tab-delimited text; Excel writes those in a l
 Use a specific model:
 
 ```bash
-python3 gid.py /path/to/images --model gpt-5.6
+python3 gid.py /path/to/images --model gpt-6.2-astra
 ```
 
 Adjust temperature:
@@ -230,7 +230,7 @@ The config file is strict JSON. Comments are not allowed in the file itself.
 {
   "api": {
     "api_key": "...",
-    "model": "gpt-5.6"
+    "model": "gpt-6.2-sol"
   },
   "parameters": {
     "temperature": 1.0,
@@ -270,7 +270,7 @@ Key settings:
 | `api.model` | Model ID passed directly to the OpenAI API. GID does not resolve aliases such as `latest` or `5`. |
 | `parameters.temperature` | Sampling temperature. Not every model supports this parameter. |
 | `parameters.max_tokens` | Maximum response tokens, mapped to `max_output_tokens`, which includes reasoning tokens. A response cut off at this limit is retried once with double the budget. |
-| `parameters.reasoning_effort` | `none`, `low`, `medium`, `high`, `xhigh`, or `null` to omit reasoning. |
+| `parameters.reasoning_effort` | `none`, `low`, `medium`, `high`, `xhigh`, `max`, or `null` to omit reasoning. Models accept different subsets: `gpt-6.2-sol` takes `low` through `max` and rejects `none`. A value the model rejects stops the run before any other image is sent. |
 | `processing.no_copy` | `true` writes the workbook in the source folder instead of `Described/` and copies nothing. |
 | `processing.no_composites` | `true` disables automatic composite detection. |
 | `processing.max_workers` | Maximum worker threads in folder mode; `0` means auto. |
@@ -292,7 +292,7 @@ python3 gid.py --write-sample-config
 
 GID sends each image to the model as a whole frame. Most files are uploaded exactly as they are on disk. A file is redrawn in memory first, without touching the original, in three cases:
 
-- **It is larger than `processing.max_image_megapixels` (default `10`).** The API passes large images through at full size, and above roughly 12 megapixels `gpt-5.6` starts to misplace and double-count what is in the frame and to call upright photos sideways or upside down. Fine print reads best near 10 megapixels, so larger images are resampled down to that size. A 24-megapixel phone photo (5712 x 4284) is sent at 3651 x 2738.
+- **It is larger than `processing.max_image_megapixels` (default `10`).** The API passes large images through at full size, and above roughly 12 megapixels `gpt-5.6` started to misplace and double-count what is in the frame and to call upright photos sideways or upside down. Fine print read best near 10 megapixels, so larger images are resampled down to that size. `gpt-6.2-sol` placed things correctly and read the orientation right at 10 megapixels; it has not been tested above that. A 24-megapixel phone photo (5712 x 4284) is sent at 3651 x 2738.
 - **The camera stored it turned.** Phone photos held upright are usually stored sideways with an EXIF rotation note. GID turns the pixels upright itself rather than relying on the API to read the note.
 - **The format is not one the API accepts.** BMP and TIFF files are converted, and an animated image is sent as a still of its first frame.
 
@@ -366,7 +366,7 @@ usage: gid.py [-h] [--recurse] [-t TEMPERATURE] [-l LENGTH] [-n] [-k API_KEY]
               [-w WORKERS] [-v] [-c CONFIG] [--init] [--force-init]
               [--composites | --no-composites] [--show-composites]
               [--write-sample-config [PATH]] [-m MODEL] [-p NAME]
-              [--reasoning-effort {none,low,medium,high,xhigh} | --no-reasoning]
+              [--reasoning-effort {none,low,medium,high,xhigh,max} | --no-reasoning]
               [path]
 
 positional arguments:
@@ -410,12 +410,12 @@ options:
   --write-sample-config [PATH]
                         Write built-in defaults to a sample config file and
                         exit (default: config.json.sample).
-  -m, --model MODEL     OpenAI model ID to send to the API (default: gpt-5.6).
+  -m, --model MODEL     OpenAI model ID to send to the API (default: gpt-6.2-sol).
   -p, --prompt NAME     System prompt file name from a prompts/ directory (for
                         example: web for prompts/web.md).
-  --reasoning-effort {none,low,medium,high,xhigh}
+  --reasoning-effort {none,low,medium,high,xhigh,max}
                         Reasoning effort for supported models (default:
-                        medium). Choices: none, low, medium, high, xhigh.
+                        medium). Choices: none, low, medium, high, xhigh, max.
   --no-reasoning        Do not send a reasoning parameter; use this for models
                         that do not support reasoning.
 ```

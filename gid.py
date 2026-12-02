@@ -101,8 +101,9 @@ DEFAULT_MAX_IMAGE_MEGAPIXELS = 10.0
 # Only this many images are decoded and redrawn at once, to bound memory in large batches.
 IMAGE_REDRAW_SLOTS = BoundedSemaphore(2)
 
-DEFAULT_MODEL = "gpt-5.6"
-REASONING_EFFORT_VALUES = ("none", "low", "medium", "high", "xhigh")
+DEFAULT_MODEL = "gpt-6.2-sol"
+# Models accept different subsets: gpt-6.2-sol takes low through max but rejects none.
+REASONING_EFFORT_VALUES = ("none", "low", "medium", "high", "xhigh", "max")
 DEFAULT_REASONING_EFFORT = "medium"
 RECURSE_SKIP_DIR_NAMES = {
     ".git",
@@ -604,7 +605,8 @@ class FileHelper:
           above about twelve megapixels came back with people and objects
           misplaced or counted twice, and with upright photos reported as
           sideways or upside down. Fine print read best near ten megapixels, so
-          larger images are resampled down to max_megapixels.
+          larger images are resampled down to max_megapixels. gpt-6.2-sol got
+          layout and orientation right at ten; it is untested above that.
         - The camera stored it turned and left a rotation note in the EXIF data.
           The API has honored that note in testing, but a redrawn file no
           longer carries it and GID should not depend on it, so the pixels
@@ -1235,6 +1237,15 @@ class ImageDescriber:
             )
         )
 
+    @staticmethod
+    def _is_unsupported_reasoning_error(error: Exception) -> bool:
+        """Return True when the API says this model cannot accept the reasoning setting."""
+        param = getattr(error, "param", None)
+        if isinstance(param, str) and param.startswith("reasoning"):
+            return True
+        message = str(error).lower()
+        return "reasoning.effort" in message and "unsupported" in message
+
     @classmethod
     def short_description_problems(
         cls,
@@ -1417,6 +1428,15 @@ class ImageDescriber:
                     f"Model '{self.model}' does not support temperature. "
                     "Remove --temperature / -t or set parameters.temperature to 1.0 in config, "
                     "or choose a model that supports temperature."
+                ) from e
+            if "reasoning" in response_params and self._is_unsupported_reasoning_error(e):
+                effort = response_params["reasoning"].get("effort")
+                body = getattr(e, "body", None)
+                api_message = body.get("message") if isinstance(body, dict) else None
+                raise UnsupportedModelParameterError(
+                    f"Model '{self.model}' does not support reasoning effort '{effort}'. "
+                    f"{api_message + ' ' if api_message else ''}"
+                    "Choose another --reasoning-effort, or use --no-reasoning to omit it."
                 ) from e
             raise
 

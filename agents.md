@@ -30,7 +30,7 @@ python3 gid.py /path/to/images --temperature 0.8 --length 1000 --no-copy
 python3 gid.py /path/to/images --config /path/to/config.json
 
 # Select a different model
-python3 gid.py /path/to/images --model gpt-5.6
+python3 gid.py /path/to/images --model gpt-6.2-astra
 
 # Select reasoning effort for supported reasoning models
 python3 gid.py /path/to/images --reasoning-effort high
@@ -54,7 +54,7 @@ python3 gid.py /path/to/images --verbose
 - `-k`, `--api-key`: OpenAI API key
 - `-m`, `--model`: OpenAI model ID, passed directly to the API
 - `-p`, `--prompt`: system prompt file stem from a searched `prompts/` directory, e.g. `web` for `prompts/web.md`
-- `--reasoning-effort`: reasoning effort for supported models; choices are `none`, `low`, `medium`, `high`, `xhigh`
+- `--reasoning-effort`: reasoning effort for supported models; choices are `none`, `low`, `medium`, `high`, `xhigh`, `max` (`gpt-6.2-sol` rejects `none`; a rejected value is a fatal error, like an unsupported temperature)
 - `--no-reasoning`: omit the API `reasoning` parameter for models that do not support it
 - `-t`, `--temperature`: sampling temperature
 - `-l`, `--length`: max tokens (mapped to `max_output_tokens`, which includes reasoning tokens); a response cut off at this limit is retried once with double the budget, then reported as an error
@@ -70,13 +70,13 @@ python3 gid.py /path/to/images --verbose
 - `-c`, `--config`: path to config file
 
 ## Configuration Resolution
-1. Start from `Config.DEFAULT_CONFIG` in `gid.py`, which defines the real defaults (model `gpt-5.6`; temperature `1.0`; max tokens `4000`; reasoning effort `medium`; composites disabled; max workers `0`; max image megapixels `10`; prompt defaults).
+1. Start from `Config.DEFAULT_CONFIG` in `gid.py`, which defines the real defaults (model `gpt-6.2-sol`; temperature `1.0`; max tokens `4000`; reasoning effort `medium`; composites disabled; max workers `0`; max image megapixels `10`; prompt defaults).
 2. If a user config file exists, deep-merge it over the code defaults. The first match wins:
    - `--config` path, else `config.json` in the folder being described (for a single image, its folder), else `config.json` next to `gid.py`, else `~/.config/gid/config.json`
    - The current working directory is never searched
 3. CLI flags override config values.
 4. `OPENAI_API_KEY` is used only if no API key was provided by file or CLI.
-Note: local `config.json` should contain only values that need overriding. `config.json.sample` mirrors the code defaults plus documentation placeholders such as `"api_key": "..."`; runtime does not depend on it and it can be regenerated with `--write-sample-config`. Placeholder API keys are treated as unset. Model IDs are passed directly to the OpenAI API; GID does not resolve aliases such as `latest` or `5`. Use `{short_description_max_words}` in prompt text rather than duplicating the numeric word limit. Set `parameters.reasoning_effort` to `null` or pass `--no-reasoning` to omit the API `reasoning` parameter.
+Note: local `config.json` should contain only values that need overriding. `config.json.sample` mirrors the code defaults plus documentation placeholders such as `"api_key": "..."`; runtime does not depend on it and it can be regenerated with `--write-sample-config`. Placeholder API keys are treated as unset. Model IDs are passed directly to the OpenAI API; GID does not resolve aliases such as `latest` or `5`. Use full model IDs: `gpt-5.6` turned out to be an API alias for `gpt-5.6-sol`, and there is no `gpt-6.2` alias. Use `{short_description_max_words}` in prompt text rather than duplicating the numeric word limit. Set `parameters.reasoning_effort` to `null` or pass `--no-reasoning` to omit the API `reasoning` parameter.
 Prompt fields can be inline prompt text or prompt file references. Bare path-like values such as `web`, `Brief`, `web.md`, or `prompts/web.md` are references, not inline text; missing referenced prompt files are errors. Prompt directories are searched in the same order: next to the target folder, next to the active config file, next to `gid.py` for bundled prompts, and in `~/.config/gid/prompts`; never the current working directory. `-p/--prompt` overrides `prompt.system_prompt` with one of these prompt files. `prompt.instructions_prompt` is placed before the selected system prompt.
 
 ## Modes and Output
@@ -115,7 +115,7 @@ Prompt fields can be inline prompt text or prompt file references. Bare path-lik
 ## Image Preparation (Important)
 - `FileHelper.prepare_image` decides what is uploaded for each image. Most files go up byte for byte. A file is redrawn in memory (never on disk) when it has more than `processing.max_image_megapixels` pixels (default `10`), when its EXIF orientation says the camera stored it turned, or when its format is not JPEG, PNG, WEBP, or a still GIF.
 - The frame is always sent whole and in proportion. Never crop, tile, or send portions of an image, and never enlarge one.
-- Why 10 megapixels: the API passes large images to `gpt-5.6` at full size (`detail` is left at its default), and above roughly 12 megapixels the model misplaces and double-counts what is in the frame and reports upright photos as sideways or upside down. Layout was right in every test run at 10 megapixels and below, and fine print read best near 10. Re-test before raising it or changing models.
+- Why 10 megapixels: the API passes large images to `gpt-5.6` at full size (`detail` is left at its default), and above roughly 12 megapixels the model misplaces and double-counts what is in the frame and reports upright photos as sideways or upside down. Layout was right in every test run at 10 megapixels and below, and fine print read best near 10. On 2026-12-02 `gpt-6.2-sol` got layout and orientation right on 7 of 7 real exhibit photos at 10 megapixels, including one stored upside down; it has not been tested above 10. Re-test before raising it or changing models.
 - Redrawn photos are sent as JPEG (quality 90, no chroma subsampling); PNG and GIF sources and anything with transparency are sent as PNG. The MIME type comes from the file's contents, not its extension. Pillow reports phone multi-picture JPEGs as `MPO`; those are treated as JPEG.
 - SHA-1 hashes come from the original file bytes, so preparation never affects skip or regenerate decisions.
 
