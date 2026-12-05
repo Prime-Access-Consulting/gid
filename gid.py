@@ -44,9 +44,10 @@ import secrets
 import time
 import uuid
 import webbrowser
+import zipfile
 import zlib
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -3038,6 +3039,93 @@ class ImageProcessor:
         logger.info(f"Initialized workbook for {total_count} rows.")
         if preserved_count:
             logger.info(f"Preserved {preserved_count} existing unmatched rows.")
+
+
+class Updater:
+    """Brings a GID folder installed from the GitHub ZIP up to date, as Update GID.bat does.
+
+    The ZIP of the main branch is small, so it is downloaded and compared file by file
+    with this folder: no version numbers to keep in step. Files in the ZIP replace the
+    folder's copies; anything else in the folder (config.json, extra prompts) is kept.
+    Sign-in and the Python environment live outside the folder and are not touched.
+    """
+
+    ZIP_URL = "https://github.com/Prime-Access-Consulting/gid/archive/refs/heads/main.zip"
+
+    def __init__(self, install_dir: Optional[str] = None):
+        self.install_dir = os.path.abspath(install_dir or os.path.dirname(os.path.abspath(__file__)))
+
+    def can_update(self) -> bool:
+        """A git checkout is kept up to date with git, not by replacing its files."""
+        return not os.path.exists(os.path.join(self.install_dir, ".git"))
+
+    def download(self) -> Dict[str, bytes]:
+        import httpx
+        try:
+            response = httpx.get(self.ZIP_URL, follow_redirects=True, timeout=60)
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise ValueError("GID could not download the latest version. Check your internet connection "
+                             "and try again.") from exc
+        return self.files_in(response.content)
+
+    @staticmethod
+    def files_in(archive: bytes) -> Dict[str, bytes]:
+        """Map each file's path inside the GID folder (forward slashes) to its contents."""
+        files: Dict[str, bytes] = {}
+        try:
+            with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+                for info in bundle.infolist():
+                    if info.is_dir():
+                        continue
+                    # GitHub puts everything in one top folder, such as gid-main/.
+                    parts = info.filename.split("/")[1:]
+                    if (not parts or "\\" in info.filename or ":" in info.filename
+                            or any(part in ("", ".", "..") for part in parts)):
+                        raise ValueError(f"unexpected path {info.filename!r}")
+                    files["/".join(parts)] = bundle.read(info)
+        except (zipfile.BadZipFile, ValueError) as exc:
+            raise ValueError("The download was not a GID ZIP. Try again later.") from exc
+        if "gid.py" not in files:
+            raise ValueError("The download was not a GID ZIP. Try again later.")
+        return files
+
+    def _path(self, relative: str) -> str:
+        return os.path.join(self.install_dir, *relative.split("/"))
+
+    def changed_files(self, files: Dict[str, bytes]) -> List[str]:
+        """Return the files that are new or differ from this folder's copies."""
+        changed = []
+        for relative, data in files.items():
+            try:
+                with open(self._path(relative), "rb") as current:
+                    if current.read() == data:
+                        continue
+            except OSError:
+                pass
+            changed.append(relative)
+        return sorted(changed)
+
+    def apply(self, files: Dict[str, bytes], changed: List[str]) -> None:
+        """Write every changed file beside its target first, then swap them all in."""
+        if not self.can_update():
+            raise ValueError("This copy of GID is a git checkout. Update it with git pull instead.")
+        staged = []
+        try:
+            for relative in changed:
+                target = self._path(relative)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target + ".gid-update", "wb") as handle:
+                    handle.write(files[relative])
+                staged.append(target)
+        except OSError:
+            for target in staged:
+                with suppress(OSError):
+                    os.remove(target + ".gid-update")
+            raise
+        for target in staged:
+            os.replace(target + ".gid-update", target)
+
 
 class CLI:
     """Command-line interface handler."""

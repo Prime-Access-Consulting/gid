@@ -19,6 +19,7 @@ Accessibility rules followed here:
 - Status, results and the activity log are read-only text fields or lists
   that can be focused and read line by line.
 - Every action is also in the menu bar, with shortcuts.
+- Updates are offered in a dialog at startup, never applied without asking.
 - The window shows only plain-language messages. Python tracebacks, warnings
   and other technical output go to the technical log (Help menu) instead.
 """
@@ -35,7 +36,7 @@ import traceback
 import webbrowser
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 # pythonw.exe has no console, so Python sets the standard streams to None. Logging handlers
 # and print() would then fail on every message, so send console output nowhere; the window
@@ -188,6 +189,8 @@ class MainFrame(wx.Frame):
         self.running = False
         self.errors_seen = 0
         self.result = RunResult()
+        self.updater = gid.Updater()
+        self.pending_update: Optional[Tuple[Dict[str, bytes], List[str]]] = None
         self.relay = LogRelay(self)
         gid.logger.addHandler(self.relay)
 
@@ -203,6 +206,7 @@ class MainFrame(wx.Frame):
         self.show_result()
         self.set_path(initial_path)
         self.path_text.SetFocus()
+        wx.CallLater(1500, self.check_for_updates_quietly)
 
     # Layout
 
@@ -223,6 +227,7 @@ class MainFrame(wx.Frame):
         self.menu_sign_out = account_menu.Append(wx.ID_ANY, "Sign &Out")
         help_menu = wx.Menu()
         help_menu.Append(wx.ID_HELP, "GID on &GitHub")
+        self.menu_updates = help_menu.Append(wx.ID_ANY, "Check for &Updates...")
         self.menu_technical_log = help_menu.Append(wx.ID_ANY, "Open &Technical Log")
         help_menu.Append(wx.ID_ABOUT, "&About GID")
         menu_bar.Append(file_menu, "&File")
@@ -240,6 +245,7 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self.on_sign_out, self.menu_sign_out)
         self.Bind(wx.EVT_MENU, lambda event: self.Close(), id=wx.ID_EXIT)
         self.Bind(wx.EVT_MENU, lambda event: webbrowser.open(REPO_URL), id=wx.ID_HELP)
+        self.Bind(wx.EVT_MENU, self.on_check_for_updates, self.menu_updates)
         self.Bind(wx.EVT_MENU, self.on_open_technical_log, self.menu_technical_log)
         self.Bind(wx.EVT_MENU, self.on_about, id=wx.ID_ABOUT)
 
@@ -462,7 +468,12 @@ class MainFrame(wx.Frame):
 
     # Running jobs off the window's thread
 
-    def start_job(self, status: str, work, done_status: Optional[str]) -> None:
+    def start_job(self, status: str, work, done_status, after: Optional[Callable] = None) -> None:
+        """Run work() off the window's thread.
+
+        done_status is the status line when it succeeds: text, None, or a function of
+        work's result. after(result) runs once the window has reported success.
+        """
         self.running = True
         self.errors_seen = 0
         self.status_text.SetValue(status)
@@ -479,25 +490,34 @@ class MainFrame(wx.Frame):
             try:
                 with contextlib.redirect_stderr(TechnicalLog()), contextlib.redirect_stdout(StreamRelay(self)):
                     outcome = work()
-                wx.CallAfter(self.on_job_done, outcome, None, done_status)
+                wx.CallAfter(self.on_job_done, outcome, None, done_status, after)
             except Exception as e:  # Reported in the window; the run never crashes the app.
                 message = plain_message(e)
                 if message is None:
                     TechnicalLog.record(status, e)
                     e = Problem(UNEXPECTED_PROBLEM)
-                wx.CallAfter(self.on_job_done, None, e, done_status)
+                wx.CallAfter(self.on_job_done, None, e, done_status, None)
 
         threading.Thread(target=run, daemon=True).start()
 
     def set_inputs_enabled(self, enabled: bool) -> None:
         for control in self.inputs:
             control.Enable(enabled)
-        for item in (self.menu_image, self.menu_folder, self.menu_describe, self.menu_sign_in, self.menu_sign_out):
+        for item in (self.menu_image, self.menu_folder, self.menu_describe, self.menu_sign_in, self.menu_sign_out,
+                     self.menu_updates):
             item.Enable(enabled)
 
-    def on_job_done(self, outcome, error: Optional[Exception], done_status: Optional[str]) -> None:
+    def on_job_done(self, outcome, error: Optional[Exception], done_status, after: Optional[Callable]) -> None:
         if not self:
             return
+        self.report_job(outcome, error, done_status)  # Any dialog here is closed before going on.
+        if error is None and after is not None:
+            after(outcome)
+        elif self.pending_update is not None and not self.running:
+            found, self.pending_update = self.pending_update, None
+            self.offer_update(found)
+
+    def report_job(self, outcome, error: Optional[Exception], done_status) -> None:
         self.running = False
         self.set_inputs_enabled(True)
         self.refresh_account()  # Also re-enables only the sign-in or sign-out menu item that applies.
@@ -526,6 +546,8 @@ class MainFrame(wx.Frame):
             done_status = summary + "."
             if self.has_workbook():
                 done_status += " Open the workbook to review or edit them."
+        elif callable(done_status):
+            done_status = done_status(outcome)
         self.status_text.SetValue(done_status or "Done.")
         self.on_log(done_status or "Done.", logging.INFO)
         self.announce_finished(done_status or "Done.")
@@ -624,6 +646,69 @@ class MainFrame(wx.Frame):
             open_path(self.result.described_folder)
 
     # Window
+
+    # Updates
+
+    def check_for_updates_quietly(self) -> None:
+        """At startup, look for a newer GID in the background and offer it if there is one."""
+        if not self or not self.updater.can_update():
+            return
+
+        def check() -> None:
+            try:
+                found = self.find_update()
+            except Exception as e:  # Offline, or GitHub is unavailable: GID checks again next time.
+                TechnicalLog.record("Checking for updates at startup", e)
+                return
+            if found:
+                wx.CallAfter(self.offer_update, found)
+
+        threading.Thread(target=check, daemon=True, name="update check").start()
+
+    def find_update(self) -> Optional[Tuple[Dict[str, bytes], List[str]]]:
+        files = self.updater.download()
+        changed = self.updater.changed_files(files)
+        return (files, changed) if changed else None
+
+    def on_check_for_updates(self, event) -> None:
+        if not self.updater.can_update():
+            wx.MessageBox("This copy of GID is a git checkout. Update it with git pull instead.", TITLE,
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        self.start_job(
+            "Checking for updates.", self.find_update,
+            lambda found: "A new version of GID is available." if found else "GID is up to date.",
+            after=lambda found: self.offer_update(found) if found else None
+        )
+
+    def offer_update(self, found: Tuple[Dict[str, bytes], List[str]]) -> None:
+        if not self:
+            return
+        if self.running:
+            self.pending_update = found  # Offered when the run finishes.
+            return
+        answer = wx.MessageBox("A new version of GID is available.\n\nUpdate now? GID will restart, which takes "
+                               "a moment. Your sign-in, settings and workbooks are kept.",
+                               TITLE, wx.YES_NO | wx.ICON_INFORMATION, self)
+        if answer == wx.YES:
+            files, changed = found
+            self.start_job("Updating GID.", lambda: self.updater.apply(files, changed),
+                           "GID was updated. Restarting.", after=lambda _: self.restart())
+
+    def restart(self) -> None:
+        """Open the updated GID and close this window."""
+        launcher = os.path.join(self.updater.install_dir, "Start GID.bat")
+        path = self.path_text.GetValue().strip()
+        if sys.platform == "win32" and os.path.exists(launcher):
+            # Start GID installs any packages the new version needs, then opens its window.
+            if path and sys.version_info >= (3, 10):  # Older Pythons cannot pass arguments.
+                os.startfile(launcher, "open", f'"{path}"')
+            else:
+                os.startfile(launcher)
+        else:
+            subprocess.Popen([sys.executable, os.path.join(self.updater.install_dir, "gid_gui.py")]
+                             + ([path] if path else []))
+        self.Close(force=True)
 
     def on_open_technical_log(self, event) -> None:
         if os.path.exists(TECHNICAL_LOG):
