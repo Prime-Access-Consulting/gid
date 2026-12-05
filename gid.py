@@ -3041,8 +3041,8 @@ class CLI:
     """Command-line interface handler."""
     
     @staticmethod
-    def parse_args() -> argparse.Namespace:
-        """Parse command-line arguments."""
+    def build_parser() -> argparse.ArgumentParser:
+        """Return the argument parser, also used by gid_gui.py to get default options."""
         parser = argparse.ArgumentParser(
             description="Describe images with OpenAI. For folders, writes a descriptions.xlsx workbook with columns:\n"
                         "OriginalFilename, ShortDescription, LongDescription, Context, Composite, SHA1.\n"
@@ -3167,7 +3167,13 @@ class CLI:
             action="store_true",
             help="Do not send a reasoning parameter; use this for models that do not support reasoning."
         )
-        
+        return parser
+
+    @staticmethod
+    def parse_args() -> argparse.Namespace:
+        """Parse command-line arguments."""
+        parser = CLI.build_parser()
+
         # If user didn't supply any arguments, show help and exit
         if len(sys.argv) == 1:
             parser.print_help(sys.stderr)
@@ -3270,6 +3276,18 @@ class CLI:
     @staticmethod
     def process_single_image(image_path: str, config: Dict[str, Any]) -> None:
         """Process a single image file and output descriptions directly."""
+        short_desc, long_desc = CLI.describe_single_image(image_path, config)
+
+        if short_desc == "Error":
+            print(f"Error: {long_desc}")
+            sys.exit(1)
+
+        print(short_desc)
+        print(long_desc)
+
+    @staticmethod
+    def describe_single_image(image_path: str, config: Dict[str, Any]) -> Tuple[str, str]:
+        """Return (short, long) for one image, or ("Error", message) on failure. Writes no files."""
         Config.validate_prompt_config(config)
         if config["processing"]["verbose"]:
             # Enable HTTP request logging and per-image upload notes in verbose mode
@@ -3296,14 +3314,7 @@ class CLI:
             orientation_template=config["prompt"].get("orientation_template")
         )
 
-        short_desc, long_desc = describer.describe_image(image_path)
-        
-        if short_desc == "Error":
-            print(f"Error: {long_desc}")
-            sys.exit(1)
-
-        print(short_desc)
-        print(long_desc)
+        return describer.describe_image(image_path)
 
     @staticmethod
     def is_no_api_mode(args: argparse.Namespace) -> bool:
