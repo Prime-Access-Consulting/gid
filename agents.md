@@ -5,6 +5,7 @@ Generate short and long textual descriptions for images using the OpenAI API. Th
 
 ## Repository Layout
 - `gid.py`: single entry point, all logic lives here
+- `gid_gui.py`: preview desktop window (wxPython, native Win32/Cocoa controls). It holds no description logic: it calls `CLI.build_parser`, `CLI.get_config`, `CLI.select_auth`, `ImageProcessor`, `CLI.describe_single_image`, and `ChatGPTLogin` in a worker thread, reads progress from the `gid` logger ("N of M" lines), and shows `ImageProcessor.store.entries`. Accessibility rules: every input has a visible label created immediately before it (that is how screen readers name native controls) and a mnemonic that avoids the menu letters F, A, and H; move focus before disabling controls; keep results and status in focusable read-only fields or lists; keep the main screen to the Browse, Describe, and Open Workbook buttons and put everything else in menus. Check changes with an MSAA dump (role, name, shortcut per control), not only screenshots. wxPython is not in `requirements.txt` yet.
 - `tests/`: `unittest` suites (`python -m unittest discover -s tests -t .`); `test_images.py` covers Described copies, XMP, and HEIC
 - `config.json.sample`: sample config (copy to `config.json` to override defaults)
 - `requirements.txt`: OpenAI SDK, openpyxl (workbooks), Pillow (image preparation), pillow-heif (HEIC photos; Python 3.10+, prebuilt for Windows x64/ARM64, macOS, and Linux), HTTPX, PyJWT with cryptography (ChatGPT sign-in), filelock (serialized refresh), and pywin32 (Windows credential protection)

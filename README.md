@@ -14,6 +14,17 @@ Next time, open **Start GID.bat** again or drop an image or folder onto it. You 
 
 To update, close GID and double-click **Update GID.bat**. It downloads the latest GID from GitHub and replaces GID's files in its folder. Your ChatGPT sign-in, the Python setup, and any `config.json` are not part of the download, so they are kept and you do not sign in again. The next **Start GID.bat** installs any new packages. Edits to bundled files such as `prompts/default.md` are replaced, so keep custom prompts under a different name. A copy of GID that is a git checkout refuses to update this way; use `git pull` there.
 
+## Desktop Window (Preview)
+
+`gid_gui.py` is an early desktop window for GID, built from native controls with wxPython so that screen readers, keyboard navigation, high contrast, and text scaling work as in other Windows apps. It runs the same descriptions as `gid.py --interactive`: choose or drop an image or folder, select **Describe**, and read the results in the window. Folder runs also write the usual workbook and `Described/` copies. Sign in from the **Account** menu. Copying a row's descriptions and opening the `Described/` folder are in the results list's context menu and the **File** menu.
+
+It is not part of **Start GID.bat** yet. To try it:
+
+```bash
+python -m pip install wxPython
+python gid_gui.py
+```
+
 ## What It Does
 
 - Generates both short and long descriptions for image files.
