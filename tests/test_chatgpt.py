@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import io
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -411,6 +412,15 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(saved["active"], "default")
         self.assertEqual(saved["profiles"]["default"]["client_id"], "issued")
         self.assertNotIn("tokens", saved["profiles"]["default"])
+
+
+class HttpLoggingTests(unittest.TestCase):
+    def test_sdk_http_client_logs_are_quiet_by_default(self):
+        # Request lines are shown only with --verbose. Newer SDKs moved from httpx to httpx2,
+        # whose logger was missed; this catches the next rename.
+        client_package = type(OpenAI(api_key="sk-test")._client).__module__.split(".")[0]
+        self.assertIn(client_package, gid.HTTP_LOGGERS)
+        self.assertGreaterEqual(logging.getLogger(client_package).getEffectiveLevel(), logging.WARNING)
 
 
 if __name__ == "__main__":

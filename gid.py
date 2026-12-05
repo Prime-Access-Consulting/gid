@@ -88,9 +88,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger('gid')
 
-# Set OpenAI HTTP request logging to WARNING level by default (only errors shown)
-logging.getLogger("openai").setLevel(logging.WARNING)
-logging.getLogger("httpx").setLevel(logging.WARNING)
+# OpenAI SDK and HTTP client loggers. Newer SDKs send requests through httpx2, which logs
+# under its own name. Only warnings and errors are shown unless --verbose is given.
+HTTP_LOGGERS = ("openai", "httpx", "httpx2")
+for http_logger in HTTP_LOGGERS:
+    logging.getLogger(http_logger).setLevel(logging.WARNING)
 
 # Per-image notes about how a file was prepared for upload; shown with --verbose.
 upload_logger = logging.getLogger("gid.upload")
@@ -2437,8 +2439,8 @@ class ImageProcessor:
         # Set up logging based on verbosity
         if self.verbose:
             # Enable HTTP request logging and per-image upload notes in verbose mode
-            logging.getLogger("openai").setLevel(logging.INFO)
-            logging.getLogger("httpx").setLevel(logging.INFO)
+            for http_logger in HTTP_LOGGERS:
+                logging.getLogger(http_logger).setLevel(logging.INFO)
             upload_logger.setLevel(logging.INFO)
 
     def entry_needs_description(self, entry: DescriptionRow) -> bool:
@@ -3291,8 +3293,8 @@ class CLI:
         Config.validate_prompt_config(config)
         if config["processing"]["verbose"]:
             # Enable HTTP request logging and per-image upload notes in verbose mode
-            logging.getLogger("openai").setLevel(logging.INFO)
-            logging.getLogger("httpx").setLevel(logging.INFO)
+            for http_logger in HTTP_LOGGERS:
+                logging.getLogger(http_logger).setLevel(logging.INFO)
             upload_logger.setLevel(logging.INFO)
 
         describer = ImageDescriber(

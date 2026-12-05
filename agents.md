@@ -76,7 +76,7 @@ python3 gid.py /path/to/images --verbose
 - `--write-sample-config [PATH]`: write built-in defaults to a sample config file and exit (default `config.json.sample`)
 - `-n`, `--no-copy`: skip copying in folder mode
 - `-w`, `--workers`: max worker threads in folder mode (`0` = auto)
-- `-v`, `--verbose`: enable OpenAI + HTTPX request logs and per-image notes on how each file was prepared for upload
+- `-v`, `--verbose`: enable OpenAI + HTTPX request logs (the `HTTP_LOGGERS` list, which includes `httpx2` for newer SDKs) and per-image notes on how each file was prepared for upload
 - `-c`, `--config`: path to config file
 
 ## Configuration Resolution
