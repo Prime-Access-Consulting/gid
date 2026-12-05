@@ -77,6 +77,25 @@ class RunResult:
     errors: int = 0
 
 
+def as_saved(text: str) -> str:
+    """The workbook normalizes smart punctuation when it is written; show the same text."""
+    return text.translate(gid.SMART_PUNCTUATION_TRANSLATION)
+
+
+def rows_of(processor: "gid.ImageProcessor") -> List[Tuple[str, str, str]]:
+    """(original filename, short, long) for each workbook row.
+
+    A copied row's ShortDescription is its copy's final name (with any " 2" suffix).
+    """
+    return [(entry.original_filename, as_saved(entry.short_desc), as_saved(entry.long_desc))
+            for entry in processor.store.entries]
+
+
+def row_text(row: Tuple[str, str, str]) -> str:
+    filename, short_desc, _long_desc = row
+    return short_desc or f"{filename}, not described yet"
+
+
 class Problem(Exception):
     """An error whose message is written for the person using GID."""
 
@@ -189,6 +208,7 @@ class MainFrame(wx.Frame):
         self.running = False
         self.errors_seen = 0
         self.result = RunResult()
+        self.shown_names: List[str] = []
         self.updater = gid.Updater()
         self.pending_update: Optional[Tuple[Dict[str, bytes], List[str]]] = None
         self.relay = LogRelay(self)
@@ -450,20 +470,13 @@ class MainFrame(wx.Frame):
                 raise Problem(f"GID could not read its settings. {reason}")
         gid.CLI.select_auth(args, config)
 
-        def as_saved(text: str) -> str:
-            # The workbook normalizes smart punctuation when it is written; show the same text.
-            return text.translate(gid.SMART_PUNCTUATION_TRANSLATION)
-
         if os.path.isdir(path):
             processor = gid.ImageProcessor(folder_path=path, config=config)
+            # Rows change on this thread, so a snapshot taken here is consistent. The list then
+            # shows every image from the start and fills each one in as it is described.
+            processor.on_progress = lambda: wx.CallAfter(self.show_live_rows, rows_of(processor))
             processor.process_all()
-            described = processor.described_folder_path
-            # A copied row's ShortDescription is its copy's final name (with any " 2" suffix).
-            rows = [
-                (entry.original_filename, as_saved(entry.short_desc), as_saved(entry.long_desc))
-                for entry in processor.store.entries
-            ]
-            return RunResult(rows, processor.workbook_path, described)
+            return RunResult(rows_of(processor), processor.workbook_path, processor.described_folder_path)
         short_desc, long_desc = gid.CLI.describe_single_image(path, config)
         if short_desc == "Error":
             raise Problem(long_desc)
@@ -557,9 +570,12 @@ class MainFrame(wx.Frame):
 
     def announce_finished(self, message: str) -> None:
         """Put focus on the results and signal completion, even when GID is in the background."""
-        if self.result.rows:
-            self.results.Select(0)
-            self.results.Focus(0)
+        if wx.Window.FindFocus() in (self.results, self.long_text) and self.result.rows:
+            pass  # Already reading results that arrived during the run: keep their place.
+        elif self.result.rows:
+            if self.results.GetFirstSelected() < 0:
+                self.results.Select(0)
+                self.results.Focus(0)
             self.results.SetFocus()
         else:
             self.describe_button.SetFocus()
@@ -584,14 +600,43 @@ class MainFrame(wx.Frame):
     # Results
 
     def show_result(self) -> None:
-        self.results.DeleteAllItems()
-        for index, (filename, short_desc, _long_desc) in enumerate(self.result.rows):
-            self.results.InsertItem(index, short_desc or f"{filename}, not described yet")
-        self.long_text.SetValue("")
+        self.show_rows()
         self.workbook_button.Enable(self.has_workbook())
         self.menu_workbook.Enable(self.has_workbook())
         self.menu_described.Enable(self.has_described_folder())
         self.menu_copy.Enable(bool(self.result.rows))
+
+    def show_live_rows(self, rows: List[Tuple[str, str, str]]) -> None:
+        """Show a run's rows while it is still going, as each image is described."""
+        if not self or not self.running:
+            return
+        self.result.rows = rows
+        self.show_rows()
+        self.menu_copy.Enable(bool(rows))
+
+    def show_rows(self) -> None:
+        """Show self.result.rows, changing rows in place so someone reading keeps their place."""
+        rows = self.result.rows
+        names = [row[0] for row in rows]
+        if names == self.shown_names and self.results.GetItemCount() == len(rows):
+            for index, row in enumerate(rows):
+                if self.results.GetItemText(index) != row_text(row):
+                    self.results.SetItemText(index, row_text(row))
+        else:
+            index = self.results.GetFirstSelected()
+            selected = self.shown_names[index] if 0 <= index < len(self.shown_names) else None
+            self.results.DeleteAllItems()
+            for index, row in enumerate(rows):
+                self.results.InsertItem(index, row_text(row))
+            if selected in names:
+                index = names.index(selected)
+                self.results.Select(index)
+                self.results.Focus(index)
+        self.shown_names = names
+        row = self.selected_row()
+        long_desc = row[2] if row else ""
+        if self.long_text.GetValue() != long_desc:  # Only when the selected row changed.
+            self.long_text.SetValue(long_desc)
 
     def has_workbook(self) -> bool:
         return bool(self.result.workbook_path and os.path.exists(self.result.workbook_path))

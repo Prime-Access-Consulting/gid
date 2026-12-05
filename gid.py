@@ -52,7 +52,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from xml.sax.saxutils import escape as xml_escape
-from typing import Tuple, List, Dict, Optional, Any, Set
+from typing import Tuple, List, Dict, Optional, Any, Set, Callable
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock, BoundedSemaphore
@@ -2436,6 +2436,9 @@ class ImageProcessor:
                 orientation_template=self.orientation_template
             )
         self.progress_lock = Lock()
+        # Called on the thread running process_all whenever workbook rows change (rows reserved,
+        # an image described), so a caller such as the desktop window can show results live.
+        self.on_progress: Optional[Callable[[], None]] = None
 
         # Set up logging based on verbosity
         if self.verbose:
@@ -2731,6 +2734,11 @@ class ImageProcessor:
             self.handle_image_result(result)
         else:
             self.handle_composite_result(result)
+        self._report_progress()
+
+    def _report_progress(self) -> None:
+        if self.on_progress is not None:
+            self.on_progress()
 
     def _reserve_image_rows(self, tasks: List[Tuple[str, str, str, str]]) -> None:
         """Reserve workbook rows for image tasks in task order."""
@@ -2885,6 +2893,7 @@ class ImageProcessor:
                 self._handle_job_result(preflight_kind, result)
 
         self._reserve_image_rows([task for kind, task in jobs if kind == "image"])
+        self._report_progress()
 
         try:
             # Parallel describing

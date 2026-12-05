@@ -10,7 +10,7 @@ GID generates short, filename-friendly image descriptions and longer human-reada
 2. The first time, GID prepares itself, which can take a few minutes. If Python is missing, it offers to install it for your Windows account. Then the GID window opens.
 3. Paste the path of an image or folder, choose **Browse**, or drop one onto the window, then select **Describe**. If you are not signed in yet, GID offers to sign you in: your browser opens, you choose your ChatGPT account and allow GID to use your plan, and you return to GID.
 
-For a folder, GID writes the descriptions workbook and copies each image into a `Described` folder under its new name. The results list shows each image's short description, which is also its new name, the long description of the selected row appears below it, and **Open Workbook** opens the workbook for review. For one image, the descriptions appear in the window and no files are written.
+For a folder, GID writes the descriptions workbook and copies each image into a `Described` folder under its new name. The results list fills in as each image is described, so you can read results while the rest are still being worked on. Each row is the image's short description, which is also its new name. The long description of the selected row appears below the list, and **Open Workbook** opens the workbook for review. For one image, the descriptions appear in the window and no files are written.
 
 Next time, open **Start GID.bat** again or drop an image or folder onto it. The launcher keeps its Python packages under `%LOCALAPPDATA%\GID\venv`.
 
