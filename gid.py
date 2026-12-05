@@ -44,10 +44,13 @@ import secrets
 import time
 import uuid
 import webbrowser
+import zlib
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
+from xml.sax.saxutils import escape as xml_escape
 from typing import Tuple, List, Dict, Optional, Any, Set
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -904,6 +907,235 @@ class CompositeResult:
     long_desc: str
 
 
+class MetadataError(ValueError):
+    """The description could not be written into a copy's metadata."""
+
+
+class DescriptionMetadata:
+    """
+    Writes a long description into an image's XMP metadata as the
+    Iptc4xmpExt:ArtworkContentDescription attribute on rdf:Description.
+
+    Only copies in the Described folder are written, never source files. JPEG and
+    PNG files are edited at the container level, so their pixels are never
+    re-encoded. Existing XMP is kept, and only this one property is replaced.
+    """
+
+    XMP_NS = "adobe:ns:meta/"
+    RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    IPTC_EXT_NS = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+    PROPERTY = "{" + IPTC_EXT_NS + "}ArtworkContentDescription"
+    PREFIXES = (("x", XMP_NS), ("rdf", RDF_NS), ("Iptc4xmpExt", IPTC_EXT_NS))
+    PACKET_START = '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+    PACKET_END = '<?xpacket end="w"?>'
+    JPEG_XMP_HEADER = b"http://ns.adobe.com/xap/1.0/\x00"
+    JPEG_MPF_HEADER = b"MPF\x00"
+    PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+    PNG_XMP_KEYWORD = b"XML:com.adobe.xmp"
+
+    @classmethod
+    def can_write(cls, head: bytes) -> bool:
+        """Return True if a file starting with these bytes is a JPEG or PNG."""
+        return head.startswith(b"\xff\xd8\xff") or head.startswith(cls.PNG_SIGNATURE)
+
+    @classmethod
+    def with_description(cls, data: bytes, description: str, existing_xmp: Optional[bytes] = None) -> bytes:
+        """
+        Return the file's bytes with the description in its XMP.
+
+        existing_xmp stands in for the file's own XMP, for a copy converted from
+        another format that should keep the original's XMP.
+        """
+        if data.startswith(cls.PNG_SIGNATURE):
+            return cls._png_with_description(data, description, existing_xmp)
+        if data.startswith(b"\xff\xd8\xff"):
+            return cls._jpeg_with_description(data, description, existing_xmp)
+        raise MetadataError("only JPEG and PNG copies can carry it")
+
+    @classmethod
+    def packet(cls, description: str, existing_xmp: Optional[bytes] = None) -> bytes:
+        """Return a complete XMP packet holding the description, merged into existing XMP if given."""
+        # Characters that XML 1.0 cannot carry at all.
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]", "", description)
+        if existing_xmp and existing_xmp.strip(b" \t\r\n\x00"):
+            body = cls._merged_xmp(existing_xmp, text)
+        else:
+            value = xml_escape(text, {'"': "&quot;", "\n": "&#10;", "\r": "&#13;", "\t": "&#9;"})
+            body = (
+                f'<x:xmpmeta xmlns:x="{cls.XMP_NS}">\n'
+                f' <rdf:RDF xmlns:rdf="{cls.RDF_NS}">\n'
+                f'  <rdf:Description rdf:about=""\n'
+                f'    xmlns:Iptc4xmpExt="{cls.IPTC_EXT_NS}"\n'
+                f'    Iptc4xmpExt:ArtworkContentDescription="{value}"/>\n'
+                f' </rdf:RDF>\n'
+                f'</x:xmpmeta>'
+            )
+        return f"{cls.PACKET_START}\n{body}\n{cls.PACKET_END}".encode("utf-8")
+
+    @classmethod
+    def _merged_xmp(cls, existing_xmp: bytes, text: str) -> str:
+        """Set the property on the first rdf:Description of existing XMP, dropping any earlier value."""
+        try:
+            source = existing_xmp.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise MetadataError("its existing XMP is not UTF-8") from e
+        source = re.sub(r"<\?xpacket.*?\?>", "", source, flags=re.DOTALL).strip(" \t\r\n\x00﻿")
+        try:
+            prefixes = [ns for _event, ns in ET.iterparse(io.StringIO(source), events=("start-ns",))]
+            root = ET.fromstring(source)
+        except ET.ParseError as e:
+            raise MetadataError("its existing XMP could not be read") from e
+        rdf_tag = "{" + cls.RDF_NS + "}RDF"
+        rdf = root if root.tag == rdf_tag else root.find(".//" + rdf_tag)
+        if rdf is None:
+            raise MetadataError("its existing XMP has no rdf:RDF element")
+        if root is rdf:
+            root = ET.Element("{" + cls.XMP_NS + "}xmpmeta")
+            root.append(rdf)
+        description_tag = "{" + cls.RDF_NS + "}Description"
+        descriptions = rdf.findall(description_tag)
+        for element in descriptions:
+            element.attrib.pop(cls.PROPERTY, None)
+            for child in element.findall(cls.PROPERTY):
+                element.remove(child)
+        if not descriptions:
+            descriptions = [ET.SubElement(rdf, description_tag, {"{" + cls.RDF_NS + "}about": ""})]
+        descriptions[0].set(cls.PROPERTY, text)
+        # Keep the file's own prefixes so other XMP readers see familiar names.
+        # Only the main thread writes copies, so the global prefix registry is safe to change here.
+        for prefix, uri in prefixes + list(cls.PREFIXES):
+            if prefix:
+                try:
+                    ET.register_namespace(prefix, uri)
+                except ValueError:
+                    pass
+        return ET.tostring(root, encoding="unicode")
+
+    @classmethod
+    def _jpeg_with_description(cls, data: bytes, description: str, existing_xmp: Optional[bytes]) -> bytes:
+        """Replace the JPEG's XMP segment, or add one after its leading APP0/APP1 segments."""
+        pos, insert_at, leading = 2, 2, True
+        xmp_span: Optional[Tuple[int, int]] = None
+        file_xmp: Optional[bytes] = None
+        mpf_pos: Optional[int] = None
+        while True:
+            if pos + 4 > len(data) or data[pos] != 0xFF:
+                raise MetadataError("the JPEG structure is damaged")
+            marker = data[pos + 1]
+            if marker == 0xFF:
+                pos += 1
+                continue
+            if marker in (0xDA, 0xD9):
+                break
+            if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+                pos += 2
+                continue
+            end = pos + 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+            if end <= pos + 3 or end > len(data):
+                raise MetadataError("the JPEG structure is damaged")
+            payload = data[pos + 4:end]
+            if marker == 0xE1 and payload.startswith(cls.JPEG_XMP_HEADER) and xmp_span is None:
+                xmp_span = (pos, end)
+                file_xmp = payload[len(cls.JPEG_XMP_HEADER):]
+            elif marker == 0xE2 and payload.startswith(cls.JPEG_MPF_HEADER) and mpf_pos is None:
+                mpf_pos = pos
+            if leading and marker in (0xE0, 0xE1):
+                insert_at = end
+            else:
+                leading = False
+            pos = end
+
+        segment_payload = cls.JPEG_XMP_HEADER + cls.packet(
+            description, existing_xmp if existing_xmp is not None else file_xmp
+        )
+        if len(segment_payload) + 2 > 0xFFFF:
+            raise MetadataError("the description is too long for a JPEG XMP segment")
+        segment = b"\xff\xe1" + (len(segment_payload) + 2).to_bytes(2, "big") + segment_payload
+        start, end = xmp_span or (insert_at, insert_at)
+        if mpf_pos is not None:
+            data = cls._shift_mpf_entries(data, mpf_pos, len(segment) - (end - start), start > mpf_pos)
+        return data[:start] + segment + data[end:]
+
+    @staticmethod
+    def _shift_mpf_entries(data: bytes, mpf_pos: int, delta: int, after_header: bool) -> bytes:
+        """
+        Keep a multi-picture JPEG's index right after the first image grows by delta bytes.
+
+        Phones store extra images, such as HDR gain maps, after the first image and
+        index them in an APP2 MPF segment. The first image's size always changes;
+        the other images' offsets, counted from the MPF header, change only when
+        the edit comes after that header.
+        """
+        if not delta:
+            return data
+        segment_end = mpf_pos + 2 + int.from_bytes(data[mpf_pos + 2:mpf_pos + 4], "big")
+        tiff = mpf_pos + 8
+        order = {b"II": "little", b"MM": "big"}.get(data[tiff:tiff + 2])
+
+        def read(offset: int, size: int) -> int:
+            if order is None or offset + size > segment_end:
+                raise MetadataError("its multi-picture index is damaged")
+            return int.from_bytes(data[offset:offset + size], order)
+
+        patched = bytearray(data)
+        ifd = tiff + read(tiff + 4, 4)
+        for index in range(read(ifd, 2)):
+            tag_pos = ifd + 2 + 12 * index
+            if read(tag_pos, 2) != 0xB002:
+                continue
+            entries = tiff + read(tag_pos + 8, 4)
+            for number in range(read(tag_pos + 4, 4) // 16):
+                entry = entries + 16 * number
+                if number == 0:
+                    patched[entry + 4:entry + 8] = (read(entry + 4, 4) + delta).to_bytes(4, order)
+                elif after_header and read(entry + 8, 4):
+                    patched[entry + 8:entry + 12] = (read(entry + 8, 4) + delta).to_bytes(4, order)
+            return bytes(patched)
+        raise MetadataError("its multi-picture index is damaged")
+
+    @classmethod
+    def _png_with_description(cls, data: bytes, description: str, existing_xmp: Optional[bytes]) -> bytes:
+        """Replace the PNG's XMP iTXt chunk, or add one right after IHDR."""
+        pos = len(cls.PNG_SIGNATURE)
+        ihdr_end: Optional[int] = None
+        xmp_span: Optional[Tuple[int, int]] = None
+        file_xmp: Optional[bytes] = None
+        while pos + 12 <= len(data):
+            length = int.from_bytes(data[pos:pos + 4], "big")
+            chunk_type = data[pos + 4:pos + 8]
+            end = pos + 12 + length
+            if end > len(data):
+                raise MetadataError("the PNG structure is damaged")
+            body = data[pos + 8:pos + 8 + length]
+            if chunk_type == b"IHDR":
+                ihdr_end = end
+            elif chunk_type == b"iTXt" and xmp_span is None and body.startswith(cls.PNG_XMP_KEYWORD + b"\x00"):
+                rest = body[len(cls.PNG_XMP_KEYWORD) + 1:]
+                try:
+                    language_end = rest.index(b"\x00", 2)
+                    text = rest[rest.index(b"\x00", language_end + 1) + 1:]
+                    file_xmp = zlib.decompress(text) if rest[0] else text
+                except (ValueError, zlib.error) as e:
+                    raise MetadataError("its existing XMP could not be read") from e
+                xmp_span = (pos, end)
+            elif chunk_type == b"IEND":
+                break
+            pos = end
+        if ihdr_end is None:
+            raise MetadataError("the PNG structure is damaged")
+
+        # Keyword, then uncompressed text with no language tag or translated keyword.
+        chunk_data = cls.PNG_XMP_KEYWORD + b"\x00\x00\x00\x00\x00" + cls.packet(
+            description, existing_xmp if existing_xmp is not None else file_xmp
+        )
+        chunk = (
+            len(chunk_data).to_bytes(4, "big") + b"iTXt" + chunk_data
+            + zlib.crc32(b"iTXt" + chunk_data).to_bytes(4, "big")
+        )
+        start, end = xmp_span or (ihdr_end, ihdr_end)
+        return data[:start] + chunk + data[end:]
+
+
 class FileHelper:
     """Helper class for file operations."""
     
@@ -943,16 +1175,19 @@ class FileHelper:
         return ".jpg" if FileHelper.is_heif(image_path) else os.path.splitext(image_path)[1].lower()
 
     @staticmethod
-    def heif_as_jpeg(image_path: str) -> bytes:
+    def heif_as_jpeg(image_path: str) -> Tuple[bytes, Optional[bytes]]:
         """
-        Return a HEIC photo as a full-size, upright JPEG for the Described folder.
+        Return a HEIC photo as a full-size, upright JPEG for the Described folder, with its XMP.
 
-        The EXIF data and color profile are kept, so the copy looks and sorts like the original.
+        The EXIF data and color profile are written into the JPEG, so the copy looks
+        and sorts like the original. The XMP is returned for DescriptionMetadata to
+        merge with the description.
         """
         FileHelper.require_image_support(image_path)
         with IMAGE_REDRAW_SLOTS:
             with Image.open(image_path) as img:
                 icc_profile = img.info.get("icc_profile")
+                xmp = img.info.get("xmp")
                 frame = ImageOps.exif_transpose(img)
                 if frame.mode not in ("RGB", "L"):
                     frame = frame.convert("RGB")
@@ -964,20 +1199,34 @@ class FileHelper:
                     save_options["exif"] = exif.tobytes()
                 buffer = io.BytesIO()
                 frame.save(buffer, "JPEG", **save_options)
-        return buffer.getvalue()
+        return buffer.getvalue(), xmp if isinstance(xmp, bytes) else None
 
     @staticmethod
-    def write_described_copy(image_path: str, copy_path: str) -> None:
+    def write_described_copy(image_path: str, copy_path: str, long_description: str) -> None:
         """
         Write the image's copy into the Described folder, never replacing an existing file.
 
-        Most images are copied byte for byte. HEIC photos are written as JPEGs. The
-        source file is only read, and the copy keeps its modification time.
+        HEIC photos are written as JPEGs. JPEG and PNG copies carry the long
+        description in their XMP metadata; other formats are copied byte for byte.
+        The source file is only read, and the copy keeps its modification time.
         """
+        name = os.path.basename(image_path)
+        source_xmp: Optional[bytes] = None
         if FileHelper.is_heif(image_path):
-            source = io.BytesIO(FileHelper.heif_as_jpeg(image_path))
+            data, source_xmp = FileHelper.heif_as_jpeg(image_path)
         else:
+            with open(image_path, "rb") as image_file:
+                head = image_file.read(16)
+                data = head + image_file.read() if DescriptionMetadata.can_write(head) else None
+        if data is None:
+            logger.info(f"{name}: only JPEG and PNG copies can carry the description in their metadata; copied as is.")
             source = open(image_path, "rb")
+        else:
+            try:
+                data = DescriptionMetadata.with_description(data, long_description, source_xmp)
+            except MetadataError as e:
+                logger.warning(f"{name}: copied without the description in its metadata, because {e}.")
+            source = io.BytesIO(data)
         with source, open(copy_path, "xb") as copy_file:
             try:
                 shutil.copyfileobj(source, copy_file)
@@ -2564,7 +2813,11 @@ class ImageProcessor:
             return
         
         try:
-            FileHelper.write_described_copy(result.image_path, new_image_path)
+            FileHelper.write_described_copy(
+                result.image_path,
+                new_image_path,
+                result.long_desc.translate(SMART_PUNCTUATION_TRANSLATION)
+            )
         except Exception as e:
             logger.error(f"Error copying {result.image_path} to {new_image_path}: {str(e)}")
             return

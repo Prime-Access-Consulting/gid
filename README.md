@@ -20,7 +20,7 @@ Next time, open **Start GID.bat** again or drop an image or folder onto it. You 
 - Preserves work between runs by using SHA-1 hashes and regenerating only missing or malformed descriptions.
 - Reads reviewer edits back from the workbook on the next run, so descriptions can be corrected in Excel on Windows or Mac without any encoding round trip.
 - Supports a context-first workflow with `--init`, so users can add per-image facts before generation.
-- Optionally copies described images into a `Described/` folder using sanitized short descriptions as filenames.
+- Optionally copies described images into a `Described/` folder using sanitized short descriptions as filenames, with the long description embedded in each JPEG and PNG copy's XMP metadata (`Iptc4xmpExt:ArtworkContentDescription`).
 - Can skip copying with `--no-copy` and keep all output in the source folder.
 - Transcribes every piece of visible text word for word in the long description, and never truncates short descriptions: an over-long or mid-phrase short description is sent back to the model for a rewrite.
 - Resamples oversized photos down to a size the model reads accurately before upload, always as a whole frame: images are never cropped or split into parts, and the files on disk are never changed.
@@ -392,7 +392,16 @@ Folders described by earlier versions of GID contain `descriptions.tsv`. When no
 
 Unless `--no-copy` is set, processed images are copied to `Described/` with filenames based on their short descriptions. Filename collisions are resolved with numeric suffixes.
 
-Most images are copied byte for byte. HEIC photos are copied as full-size, upright JPEGs (quality 95) that keep the photo's EXIF data, color profile, and modification time, because many Windows computers cannot open HEIC files. The workbook's `OriginalFilename` still names the HEIC file.
+HEIC photos are copied as full-size, upright JPEGs (quality 95) that keep the photo's EXIF data, XMP, color profile, and modification time, because many Windows computers cannot open HEIC files. The workbook's `OriginalFilename` still names the HEIC file.
+
+#### Description metadata
+
+Each JPEG and PNG copy carries its long description in XMP, as the IPTC Extension property `Iptc4xmpExt:ArtworkContentDescription` (namespace `http://iptc.org/std/Iptc4xmpExt/2008-02-29/`), written as an attribute on `rdf:Description`. HEIC photos qualify, because their copies are JPEGs. The text is the same as the workbook's `LongDescription` when the copy is made.
+
+- Only copies are written. Source images are never modified, and nothing is written with `--no-copy`, in single-image mode, or for composite rows.
+- The description is added at the file-structure level, so the image is never re-encoded. Existing EXIF and XMP are kept: any earlier `ArtworkContentDescription` is replaced and every other XMP property is left alone. Multi-picture JPEGs from phones, which store an HDR gain map after the main image, keep their second image readable.
+- GIF, BMP, TIFF, and WEBP copies are copied byte for byte without the description, and GID logs a note for each. A file whose structure or XMP cannot be read is also copied unchanged, with a warning.
+- The metadata is not updated when reviewers later edit the workbook, so a copy keeps the description it was made with.
 
 ## CLI Reference
 

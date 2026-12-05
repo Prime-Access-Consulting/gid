@@ -5,6 +5,7 @@ Generate short and long textual descriptions for images using the OpenAI API. Th
 
 ## Repository Layout
 - `gid.py`: single entry point, all logic lives here
+- `tests/`: `unittest` suites (`python -m unittest discover -s tests -t .`); `test_images.py` covers Described copies, XMP, and HEIC
 - `config.json.sample`: sample config (copy to `config.json` to override defaults)
 - `requirements.txt`: OpenAI SDK, openpyxl (workbooks), Pillow (image preparation), pillow-heif (HEIC photos; Python 3.10+, prebuilt for Windows x64/ARM64, macOS, and Linux), HTTPX, PyJWT with cryptography (ChatGPT sign-in), filelock (serialized refresh), and pywin32 (Windows credential protection)
 - `README.md`: user-facing docs
@@ -100,6 +101,7 @@ Prompt fields can be inline prompt text or prompt file references. Bare path-lik
   - If `ShortDescription` or `LongDescription` is empty or appears malformed for a hash, including generic long-description openings such as "The image shows" or a short description that is over the word limit or ends mid-phrase (dangling word, possessive, or unbalanced quotes), it will be reprocessed to fill in descriptions, and the reason is logged as `Regenerating <file>: ...`.
   - `--init` preserves existing matching rows by default; if content changes under the same filename/base, it preserves context but clears descriptions. `--force-init` resets rows.
   - Copies images into `Described/` by default; `--no-copy` keeps everything in the source folder. Copies are byte for byte except HEIC/HEIF, which are written as full-size upright JPEGs (quality 95, EXIF and ICC profile kept) because many Windows PCs cannot open HEIC. `FileHelper.write_described_copy` never overwrites an existing file and keeps the source's modification time. Source files are never modified.
+  - JPEG and PNG copies (including HEIC-converted JPEGs) carry the long description in XMP as `Iptc4xmpExt:ArtworkContentDescription` (namespace `http://iptc.org/std/Iptc4xmpExt/2008-02-29/`), an attribute on `rdf:Description`; this field and form were chosen by Sina. `DescriptionMetadata` splices the JPEG APP1 XMP segment or PNG `iTXt` `XML:com.adobe.xmp` chunk directly, so pixels are never re-encoded. Existing XMP is merged through ElementTree (prefixes kept, any earlier value in attribute or element form replaced). In multi-picture JPEGs (iPhone HDR gain maps) the APP2 MPF index is patched: the first image's size always, later images' offsets only when the edit lands after the MPF header. GIF, BMP, TIFF, and WEBP copies stay byte for byte with an info note; unreadable structure or XMP leaves the copy unchanged with a warning. The text is the workbook's normalized `LongDescription` at copy time and is not re-synced after reviewer edits. Nothing is written for `--no-copy`, single-image mode, or composites.
   - Short description is sanitized for filename safety; collisions are resolved with `" 2"`, `" 3"`, ... up to 100.
   - Composite detection is disabled by default (enable with `--composites`):
     - Files named like `base_<number>.<ext>` are grouped into one composite set.
