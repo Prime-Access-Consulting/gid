@@ -3143,8 +3143,6 @@ class CLI:
                               help="Sign in with ChatGPT in your browser. Optionally name a separate account profile.")
         accounts.add_argument("--logout", action="store_true", help="Sign out of the active GID ChatGPT profile.")
         accounts.add_argument("--auth-status", action="store_true", help="Show the selected billing method and saved ChatGPT profiles.")
-        accounts.add_argument("-i", "--interactive", "--guided", action="store_true",
-                              help="Choose an image or folder interactively. Uses ChatGPT sign-in unless API-key billing is selected.")
         parser.add_argument("--auth", choices=("chatgpt", "api-key"), help="Select the billing method for this run.")
         parser.add_argument(
             "path",
@@ -3270,8 +3268,6 @@ class CLI:
             sys.exit(1)
         
         args = parser.parse_args()
-        if args.interactive and (args.recurse or args.write_sample_config):
-            parser.error("--interactive accepts one image or folder. Run --recurse and --write-sample-config separately.")
         if args.login is not None or args.logout or args.auth_status:
             if any(value != parser.get_default(key) for key, value in vars(args).items()
                    if key not in ("login", "logout", "auth_status")):
@@ -3450,8 +3446,6 @@ class CLI:
                 processor.show_composites()
             if args.init:
                 processor.init_workbook(force=args.force_init)
-                if args.interactive:
-                    print(f"Descriptions workbook: {os.path.abspath(processor.workbook_path)}")
             return
 
         processor = ImageProcessor(
@@ -3459,8 +3453,6 @@ class CLI:
             config=config
         )
         processor.process_all()
-        if args.interactive:
-            print(f"Descriptions workbook: {os.path.abspath(processor.workbook_path)}")
 
     @staticmethod
     def _path_has_separator(path: str) -> bool:
@@ -3533,68 +3525,9 @@ class CLI:
             CLI.process_folder(folder_path, args, config)
 
     @staticmethod
-    def interactive_path(login: Optional[ChatGPTLogin]) -> Optional[str]:
-        print("Choose what to describe.")
-        sign_in_option = "S. Sign in again\n" if login else ""
-        while True:
-            try:
-                choice = input("1. Browse for an image\n2. Browse for a folder\n"
-                               f"{sign_in_option}You can also paste a path. Press Enter to finish.\n> ").strip()
-            except EOFError:
-                return None
-            if not choice:
-                return None
-            if login and choice.lower() == "s":
-                login.login("")
-                continue
-            if choice in ("1", "2"):
-                try:
-                    import tkinter as tk
-                    from tkinter import filedialog
-                except ImportError:
-                    print("The file picker is unavailable. Paste the path from File Explorer.")
-                    continue
-                try:
-                    root = tk.Tk()
-                    try:
-                        root.withdraw()
-                        if choice == "1":
-                            patterns = " ".join("*" + ext for ext in VALID_EXTENSIONS)
-                            choice = filedialog.askopenfilename(parent=root, title="Choose an image to describe",
-                                                                filetypes=[("Images", patterns)])
-                        else:
-                            choice = filedialog.askdirectory(parent=root, title="Choose a folder of images", mustexist=True)
-                    finally:
-                        root.destroy()
-                except tk.TclError:
-                    print("The file picker is unavailable. Paste the path from File Explorer.")
-                    continue
-                if not choice:
-                    continue
-            path = os.path.expanduser(choice.strip('"'))
-            if os.path.isdir(path) or (os.path.isfile(path) and path.lower().endswith(VALID_EXTENSIONS)):
-                return path
-            print("GID could not find an image or folder at that path. Choose or paste another.")
-
-    @staticmethod
     def run() -> None:
         """Run the command-line interface."""
         args = CLI.parse_args()
-
-        if args.interactive:
-            login = None
-            if not CLI.is_no_api_mode(args) and args.auth != "api-key" and not args.api_key:
-                login = ChatGPTLogin()
-                profile = login.read()["active"]
-                try:
-                    login.access_token(profile)
-                except ChatGPTSignInRequired:
-                    print("Sign in to ChatGPT in your browser, then return here.")
-                    login.login(profile)
-                args.auth = "chatgpt"
-            args.path = args.path or CLI.interactive_path(login)
-            if not args.path:
-                return
 
         if args.login is not None or args.logout or args.auth_status:
             login = ChatGPTLogin()

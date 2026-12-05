@@ -1,29 +1,24 @@
 # GID - Generate Image Descriptions
 
-GID is a Python CLI for generating short, filename-friendly image descriptions and longer human-readable descriptions with an OpenAI model. It can process one image, one folder, or many folders recursively, and stores folder results in a resumable Excel workbook that reviewers can edit directly.
+GID generates short, filename-friendly image descriptions and longer human-readable descriptions with an OpenAI model. On Windows it runs as an accessible desktop window; `gid.py` is the same tool on the command line. It can process one image, one folder, or many folders recursively, and stores folder results in a resumable Excel workbook that reviewers can edit directly.
 
 ## Start on Windows
 
 [Download GID as a ZIP](https://github.com/Prime-Access-Consulting/gid/archive/refs/heads/main.zip)
 
 1. In File Explorer, select **Extract All** on the GID ZIP. Open the extracted folder and double-click **Start GID.bat**.
-2. On the first run, the launcher prepares GID and opens your browser for ChatGPT sign-in. If Python is missing, it offers to install it for your Windows account. Choose your ChatGPT account, allow GID to use your plan, and return to the GID window.
-3. Press **1** to browse for an image or **2** to browse for a folder, then press **Enter**. You can also paste a path. For one image, GID prints the descriptions in the window. For a folder, it displays the location of the Excel workbook.
+2. The first time, GID prepares itself, which can take a few minutes. If Python is missing, it offers to install it for your Windows account. Then the GID window opens.
+3. Paste the path of an image or folder, choose **Browse**, or drop one onto the window, then select **Describe**. If you are not signed in yet, GID offers to sign you in: your browser opens, you choose your ChatGPT account and allow GID to use your plan, and you return to GID.
 
-Next time, open **Start GID.bat** again or drop an image or folder onto it. You can press Enter at the chooser to finish immediately after setup. The launcher keeps its Python packages under `%LOCALAPPDATA%\GID\venv` and runs the same `gid.py --interactive` command available from a terminal.
+For a folder, GID writes the descriptions workbook and copies each image into a `Described` folder under its new name. The results list shows each image's short description, which is also its new name, the long description of the selected row appears below it, and **Open Workbook** opens the workbook for review. For one image, the descriptions appear in the window and no files are written.
 
-To update, close GID and double-click **Update GID.bat**. It downloads the latest GID from GitHub and replaces GID's files in its folder. Your ChatGPT sign-in, the Python setup, and any `config.json` are not part of the download, so they are kept and you do not sign in again. The next **Start GID.bat** installs any new packages. Edits to bundled files such as `prompts/default.md` are replaced, so keep custom prompts under a different name. A copy of GID that is a git checkout refuses to update this way; use `git pull` there.
+Next time, open **Start GID.bat** again or drop an image or folder onto it. The launcher keeps its Python packages under `%LOCALAPPDATA%\GID\venv`.
 
-## Desktop Window (Preview)
+The window is built from standard Windows controls, so screen readers, keyboard navigation, high contrast, and text scaling work as in other Windows apps. Every field has a visible label and an Alt shortcut, and the main screen has only three buttons: **Browse**, **Describe**, and **Open Workbook**. Sign-in is in the **Account** menu. Copying a row's descriptions and opening the `Described` folder are in the results list's context menu and the **File** menu. The window shows only plain-language messages; if something unexpected goes wrong, it says so and saves the technical details to a log you can open from the **Help** menu.
 
-`gid_gui.py` is an early desktop window for GID, built from native controls with wxPython so that screen readers, keyboard navigation, high contrast, and text scaling work as in other Windows apps. It runs the same descriptions as `gid.py --interactive`: choose or drop an image or folder, select **Describe**, and read the results in the window. Folder runs also write the usual workbook and `Described/` copies. Sign in from the **Account** menu. Copying a row's descriptions and opening the `Described/` folder are in the results list's context menu and the **File** menu. The window shows only plain-language messages; if something unexpected goes wrong, it says so and saves the technical details to a log you can open from the **Help** menu.
+### Updates
 
-It is not part of **Start GID.bat** yet. To try it:
-
-```bash
-python -m pip install wxPython
-python gid_gui.py
-```
+When GID starts, it checks GitHub for a newer version. If there is one, it asks whether to update; choose **Yes** and GID replaces its files and restarts. You can also choose **Help**, then **Check for Updates**. **Update GID.bat** does the same from File Explorer while GID is closed. Your ChatGPT sign-in, the Python setup, and any `config.json` are not part of the download, so they are kept and you do not sign in again. Restarting through **Start GID.bat** installs any new packages. Edits to bundled files such as `prompts/default.md` are replaced, so keep custom prompts under a different name. A copy of GID that is a git checkout does not update this way; use `git pull` there.
 
 ## What It Does
 
@@ -94,7 +89,7 @@ python gid_gui.py
 
 ## Quick Start
 
-Open the chooser with `python gid.py -i` or `python gid.py --interactive`. You can also pass a path to skip the chooser, or combine interactive mode with folder options such as `--no-copy`. Running `python gid.py` with no arguments prints command-line help. Passing a path directly processes it without opening the chooser.
+Pass `gid.py` an image or folder to process it. Running `python gid.py` with no arguments prints command-line help. The desktop window is `gid_gui.py`; on Windows, **Start GID.bat** opens it.
 
 Process a folder of images:
 
@@ -419,7 +414,7 @@ Each JPEG and PNG copy carries its long description in XMP, as the IPTC Extensio
 ## CLI Reference
 
 ```text
-usage: gid.py [-h] [--login [PROFILE] | --logout | --auth-status | -i]
+usage: gid.py [-h] [--login [PROFILE] | --logout | --auth-status]
               [--auth {chatgpt,api-key}] [--recurse] [-t TEMPERATURE] [-l LENGTH] [-n] [-k API_KEY]
               [-w WORKERS] [-v] [-c CONFIG] [--init] [--force-init]
               [--composites | --no-composites] [--show-composites]
@@ -436,8 +431,6 @@ options:
   --login [PROFILE]     Connect or reconnect a ChatGPT account in your browser.
   --logout              Sign out of the active ChatGPT profile.
   --auth-status         Show the default billing method and saved profiles.
-  -i, --interactive     Choose an image or folder. Accepts an optional path.
-                        The earlier --guided spelling is also supported.
   --auth {chatgpt,api-key}
                         Select the billing method for this run.
   --recurse             Recursively process image-containing folders from the

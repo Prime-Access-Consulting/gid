@@ -192,66 +192,18 @@ class PlanTests(unittest.TestCase):
             self.call_cli(photo)
         self.assertEqual(sent, [])
 
-    def test_interactive_setup_new_and_returning_user(self):
-        with patch.object(gid.ChatGPTLogin, "login") as sign_in, patch("builtins.input", return_value=""):
-            self.call_cli("-i")
-            sign_in.assert_called_once_with(None)
-        self.connect()
-        folder = self.root / "folder with spaces"
-        folder.mkdir()
-        with patch.object(gid.ChatGPTLogin, "login") as sign_in, \
-                patch("builtins.input", side_effect=["missing file", f'"{folder}"']), \
-                patch.dict(os.environ, {"OPENAI_API_KEY": "paid-key"}):
-            output = self.call_cli("--interactive")
-            sign_in.assert_not_called()
-        self.assertIn("could not find", output)
-        workbook = folder / "Described" / "descriptions.xlsx"
-        self.assertIn(str(workbook), output)
-        self.assertTrue(workbook.is_file())
-        with patch("builtins.input", side_effect=AssertionError("Dropped path should skip the chooser")):
-            self.assertIn(str(workbook), self.call_cli("--guided", "--", folder))
-
-    def test_interactive_native_choosers_and_cancellation(self):
-        try:
-            import tkinter
-            from tkinter import filedialog
-        except ImportError:
-            self.skipTest("Tk is optional for users who paste paths.")
-        photo = self.root / "chosen.png"
-        Image.new("RGB", (10, 10)).save(photo)
-        with patch.object(tkinter, "Tk") as window, \
-                patch.object(filedialog, "askopenfilename", side_effect=["", str(photo)]) as pick_image, \
-                patch.object(filedialog, "askdirectory", return_value=str(self.root)), \
-                patch("builtins.input", side_effect=["1", "2", "1"]), redirect_stdout(io.StringIO()):
-            self.assertEqual(gid.CLI.interactive_path(self.login), str(self.root))
-            self.assertEqual(gid.CLI.interactive_path(self.login), str(photo))
-            self.assertEqual(pick_image.call_count, 2)
-            self.assertEqual(window.return_value.destroy.call_count, 3)
-
     def test_plain_cli_help_and_missing_credentials_do_not_prompt(self):
         photo = self.root / "single.png"
         Image.new("RGB", (10, 10)).save(photo)
         for args in ([], [str(photo)]):
-            with self.subTest(args=args), patch.object(gid.CLI, "interactive_path") as chooser, \
-                    patch.object(gid.ChatGPTLogin, "login") as login, \
+            with self.subTest(args=args), patch.object(gid.ChatGPTLogin, "login") as login, \
                     patch.object(sys, "argv", ["gid.py", *args]), redirect_stderr(io.StringIO()) as err:
                 with self.assertRaises(SystemExit) as stopped:
                     gid.CLI.run()
                 self.assertEqual(stopped.exception.code, 1)
                 self.assertIn("OpenAI API key not provided" if args else "usage:", err.getvalue())
-                chooser.assert_not_called()
                 login.assert_not_called()
         self.assertFalse(self.login.path.exists())
-
-    def test_interactive_uses_standard_folder_options_and_skips_login_for_init(self):
-        Image.new("RGB", (10, 10)).save(self.root / "single.png")
-        with patch.object(gid.ChatGPTLogin, "login") as login, \
-                patch("builtins.input", return_value=str(self.root)):
-            output = self.call_cli("--interactive", "--init", "--no-copy")
-        workbook = self.root / "descriptions.xlsx"
-        self.assertTrue(workbook.is_file())
-        self.assertIn(str(workbook), output)
-        login.assert_not_called()
 
     def test_login_reuses_registration_and_protects_credentials(self):
         first = self.connect()

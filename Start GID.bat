@@ -4,6 +4,7 @@ title GID - Generate Image Descriptions
 echo GID - Generate Image Descriptions
 echo.
 if not exist "%~dp0gid.py" goto :extract
+if not exist "%~dp0gid_gui.py" goto :extract
 if not exist "%~dp0requirements.txt" goto :extract
 if not exist "%~dp0prompts\default.md" goto :extract
 if not "%~2"=="" (
@@ -45,20 +46,21 @@ echo Preparing GID for this Windows account. This can take a few minutes.
 if errorlevel 1 goto :setupfailed
 
 :packages
-echo Checking GID's setup...
-"%GidRuntime%" -m pip --disable-pip-version-check --no-input install --quiet -r "%~dp0requirements.txt"
+echo Checking GID's setup. The first time, and after an update, this can take a few minutes.
+rem wxPython, for GID's window, is taken only as a prebuilt package, never built from source.
+"%GidRuntime%" -m pip --disable-pip-version-check --no-input install --quiet --only-binary=wxPython -r "%~dp0requirements.txt"
 if errorlevel 1 goto :setupfailed
-if "%~1"=="" goto :choose
-"%GidRuntime%" "%~dp0gid.py" --interactive -- "%~f1"
-goto :done
+if not exist "%GidEnv%\Scripts\pythonw.exe" goto :setupfailed
+if "%~1"=="" (
+    start "" "%GidEnv%\Scripts\pythonw.exe" "%~dp0gid_gui.py"
+) else (
+    start "" "%GidEnv%\Scripts\pythonw.exe" "%~dp0gid_gui.py" "%~f1"
+)
+exit /b 0
 
-:choose
-"%GidRuntime%" "%~dp0gid.py" --interactive
-:done
-if errorlevel 1 goto :failed
 :finish
 echo.
-echo Press any key to close GID.
+echo Press any key to close this window.
 pause >nul
 exit /b 0
 

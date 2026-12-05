@@ -1,9 +1,9 @@
 """
-GID desktop window (first sketch).
+GID desktop window. Start GID.bat opens it; gid.py remains the command line.
 
-Describes one image or a folder of images with the same code as
-gid.py --interactive: ChatGPT sign-in, folder runs that write descriptions.xlsx
-and Described copies, and single images shown without writing any files.
+Describes one image or a folder of images with gid.py's own code: ChatGPT
+sign-in, folder runs that write descriptions.xlsx and Described copies, and
+single images shown without writing any files.
 
 The window is built only from the platform's own controls through wxPython
 (Win32 on Windows, Cocoa on macOS). Screen readers, keyboard navigation, high
