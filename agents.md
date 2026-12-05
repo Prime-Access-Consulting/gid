@@ -6,7 +6,7 @@ Generate short and long textual descriptions for images using the OpenAI API. Th
 ## Repository Layout
 - `gid.py`: single entry point, all logic lives here
 - `config.json.sample`: sample config (copy to `config.json` to override defaults)
-- `requirements.txt`: OpenAI SDK, openpyxl (workbooks), Pillow (image preparation), HTTPX, PyJWT with cryptography (ChatGPT sign-in), filelock (serialized refresh), and pywin32 (Windows credential protection)
+- `requirements.txt`: OpenAI SDK, openpyxl (workbooks), Pillow (image preparation), pillow-heif (HEIC photos; Python 3.10+, prebuilt for Windows x64/ARM64, macOS, and Linux), HTTPX, PyJWT with cryptography (ChatGPT sign-in), filelock (serialized refresh), and pywin32 (Windows credential protection)
 - `README.md`: user-facing docs
 - `Start GID.bat`: double-click Windows setup and launcher. Creates a per-user virtual environment and starts `gid.py --interactive`. Accepts a dropped image or folder.
 
@@ -88,7 +88,7 @@ Prompt fields can be inline prompt text or prompt file references. Bare path-lik
 
 ## Modes and Output
 - **Folder mode** (path is a directory):
-  - Collects images with extensions: `.png .jpg .jpeg .gif .bmp .tiff .webp`
+  - Collects images with extensions: `.png .jpg .jpeg .gif .bmp .tiff .webp .heic .heif`
   - Sorts filenames case-insensitively and preserves that order for new single-image workbook rows, while API calls still run in parallel.
   - Writes `descriptions.xlsx` (`DescriptionStore`; sheet `descriptions`, bold frozen header, wrapped text) with columns:
     - `OriginalFilename`, `ShortDescription`, `LongDescription`, `Context`, `Composite`, `SHA1`
@@ -99,7 +99,7 @@ Prompt fields can be inline prompt text or prompt file references. Bare path-lik
   - Uses SHA-1 hashes to skip files already present in the workbook and to skip duplicates within the same run.
   - If `ShortDescription` or `LongDescription` is empty or appears malformed for a hash, including generic long-description openings such as "The image shows" or a short description that is over the word limit or ends mid-phrase (dangling word, possessive, or unbalanced quotes), it will be reprocessed to fill in descriptions, and the reason is logged as `Regenerating <file>: ...`.
   - `--init` preserves existing matching rows by default; if content changes under the same filename/base, it preserves context but clears descriptions. `--force-init` resets rows.
-  - Copies images into `Described/` by default; `--no-copy` keeps everything in the source folder.
+  - Copies images into `Described/` by default; `--no-copy` keeps everything in the source folder. Copies are byte for byte except HEIC/HEIF, which are written as full-size upright JPEGs (quality 95, EXIF and ICC profile kept) because many Windows PCs cannot open HEIC. `FileHelper.write_described_copy` never overwrites an existing file and keeps the source's modification time. Source files are never modified.
   - Short description is sanitized for filename safety; collisions are resolved with `" 2"`, `" 3"`, ... up to 100.
   - Composite detection is disabled by default (enable with `--composites`):
     - Files named like `base_<number>.<ext>` are grouped into one composite set.
@@ -123,6 +123,7 @@ Prompt fields can be inline prompt text or prompt file references. Bare path-lik
 - `FileHelper.prepare_image` decides what is uploaded for each image. Most files go up byte for byte. A file is redrawn in memory (never on disk) when it has more than `processing.max_image_megapixels` pixels (default `16`), when its EXIF orientation says the camera stored it turned, or when its format is not JPEG, PNG, WEBP, or a still GIF.
 - The frame is always sent whole and in proportion. Never crop, tile, or send portions of an image, and never enlarge one.
 - Why 16 megapixels: the API passes large images at full size (`detail` is left at its default) and image tokens scale with pixels (about 12k at 10 MP, 19k at 16, 29k at 24.5). `gpt-5.6` misplaced and double-counted things and called upright photos sideways above roughly 12 MP, so the cap used to be 10. On 2026-12-02 eight 24.5 MP exhibit photos (most stored rotated, one upside down) were described twice each by `gpt-6.2-sol` at 10, 16, and full size and by `gpt-6.2-astra` at 10 and full size, then scored against full-resolution reference transcriptions and a blind layout review: no setup made a major layout or rotation error; `gpt-6.2-sol` at 16 had the best text precision and read plaque names best (it spelled an unusual name correctly where 10 MP substituted the common spelling); astra was no better and made more small slips. Frames above 16 are untested beyond 24.5 MP. Re-test before changing the cap or the model.
+- HEIC/HEIF files are opened through `pillow-heif`, registered as a Pillow plugin at import. libheif applies the HEIF rotation (`irot`/`imir`) while decoding and pillow-heif resets the EXIF and XMP orientation to match, so the pixels arrive upright and are never turned twice. They are always redrawn, since the API does not take HEIF. Without the package, each HEIC image fails with an install hint and the rest of the batch continues.
 - Redrawn photos are sent as JPEG (quality 90, no chroma subsampling); PNG and GIF sources and anything with transparency are sent as PNG. The MIME type comes from the file's contents, not its extension. Pillow reports phone multi-picture JPEGs as `MPO`; those are treated as JPEG.
 - SHA-1 hashes come from the original file bytes, so preparation never affects skip or regenerate decisions.
 

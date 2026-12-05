@@ -24,6 +24,7 @@ Next time, open **Start GID.bat** again or drop an image or folder onto it. You 
 - Can skip copying with `--no-copy` and keep all output in the source folder.
 - Transcribes every piece of visible text word for word in the long description, and never truncates short descriptions: an over-long or mid-phrase short description is sent back to the model for a rewrite.
 - Resamples oversized photos down to a size the model reads accurately before upload, always as a whole frame: images are never cropped or split into parts, and the files on disk are never changed.
+- Reads iPhone HEIC photos (`.heic`, `.heif`) without any extra steps: they are converted to JPEG in memory for upload, and their copies in `Described/` are JPEGs that any computer can open. The original HEIC files are left as they are.
 - Supports prompt files, custom config files, model overrides, reasoning controls, and temperature/max-token settings.
 - Supports optional composite detection for filename sequences such as `base_1.jpg`, `base_2.jpg`, `base_3.jpg`.
 
@@ -49,7 +50,7 @@ Next time, open **Start GID.bat** again or drop an image or folder onto it. You 
    python3 -m pip install -r requirements.txt
    ```
 
-   On Windows, use `py -3` or `python` if that command points to Python 3.
+   On Windows, use `py -3` or `python` if that command points to Python 3. HEIC support comes from the `pillow-heif` package, which is installed on Python 3.10 and newer; on older Python, GID reports HEIC files as errors and processes everything else.
 
 3. To use your ChatGPT plan, run:
 
@@ -390,6 +391,8 @@ Folders described by earlier versions of GID contain `descriptions.tsv`. When no
 ### Described Folder
 
 Unless `--no-copy` is set, processed images are copied to `Described/` with filenames based on their short descriptions. Filename collisions are resolved with numeric suffixes.
+
+Most images are copied byte for byte. HEIC photos are copied as full-size, upright JPEGs (quality 95) that keep the photo's EXIF data, color profile, and modification time, because many Windows computers cannot open HEIC files. The workbook's `OriginalFilename` still names the HEIC file.
 
 ## CLI Reference
 

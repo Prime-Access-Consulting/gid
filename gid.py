@@ -69,6 +69,15 @@ if Image is not None:
     # so Pillow's decompression-bomb guard would only get in the way.
     Image.MAX_IMAGE_PIXELS = None
 
+try:
+    import pillow_heif
+except ImportError:
+    pillow_heif = None
+else:
+    # Lets Pillow open HEIC photos, the iPhone camera default. libheif turns the pixels
+    # upright as it decodes and resets the EXIF orientation to match, so nothing is turned twice.
+    pillow_heif.register_heif_opener()
+
 # Configure logging - simple output with just the message
 logging.basicConfig(
     level=logging.INFO,
@@ -84,8 +93,12 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 upload_logger = logging.getLogger("gid.upload")
 upload_logger.setLevel(logging.WARNING)
 
+# HEIC/HEIF photos need the pillow-heif package. They are converted to JPEG for upload, and
+# their copies in the Described folder are JPEGs, because many computers cannot open HEIC.
+HEIF_EXTENSIONS = (".heic", ".heif")
+
 # Valid image extensions
-VALID_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".webp")
+VALID_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".webp") + HEIF_EXTENSIONS
 
 # Formats the Responses API accepts as they are, keyed by Pillow's format name.
 # MPO is the multi-picture JPEG that phone cameras write; its bytes are a valid JPEG.
@@ -904,7 +917,77 @@ class FileHelper:
             for chunk in iter(lambda: f.read(chunk_size), b""):
                 sha1.update(chunk)
         return sha1.hexdigest()
-    
+
+    @staticmethod
+    def is_heif(image_path: str) -> bool:
+        """Return True for HEIC/HEIF photos, judged by extension."""
+        return image_path.lower().endswith(HEIF_EXTENSIONS)
+
+    @staticmethod
+    def require_image_support(image_path: str) -> None:
+        """Fail with an install hint when the packages needed to open this image are missing."""
+        if Image is None or ImageOps is None:
+            raise ImportError(
+                "The Pillow package is required to prepare images for upload. "
+                "Install it with: pip install Pillow"
+            )
+        if pillow_heif is None and FileHelper.is_heif(image_path):
+            raise ImportError(
+                "The pillow-heif package is required to read HEIC photos. "
+                "Install it with: pip install pillow-heif"
+            )
+
+    @staticmethod
+    def copy_extension(image_path: str) -> str:
+        """Return the extension for the image's copy in the Described folder."""
+        return ".jpg" if FileHelper.is_heif(image_path) else os.path.splitext(image_path)[1].lower()
+
+    @staticmethod
+    def heif_as_jpeg(image_path: str) -> bytes:
+        """
+        Return a HEIC photo as a full-size, upright JPEG for the Described folder.
+
+        The EXIF data and color profile are kept, so the copy looks and sorts like the original.
+        """
+        FileHelper.require_image_support(image_path)
+        with IMAGE_REDRAW_SLOTS:
+            with Image.open(image_path) as img:
+                icc_profile = img.info.get("icc_profile")
+                frame = ImageOps.exif_transpose(img)
+                if frame.mode not in ("RGB", "L"):
+                    frame = frame.convert("RGB")
+                save_options: Dict[str, Any] = {"quality": 95}
+                if icc_profile:
+                    save_options["icc_profile"] = icc_profile
+                exif = frame.getexif()
+                if exif:
+                    save_options["exif"] = exif.tobytes()
+                buffer = io.BytesIO()
+                frame.save(buffer, "JPEG", **save_options)
+        return buffer.getvalue()
+
+    @staticmethod
+    def write_described_copy(image_path: str, copy_path: str) -> None:
+        """
+        Write the image's copy into the Described folder, never replacing an existing file.
+
+        Most images are copied byte for byte. HEIC photos are written as JPEGs. The
+        source file is only read, and the copy keeps its modification time.
+        """
+        if FileHelper.is_heif(image_path):
+            source = io.BytesIO(FileHelper.heif_as_jpeg(image_path))
+        else:
+            source = open(image_path, "rb")
+        with source, open(copy_path, "xb") as copy_file:
+            try:
+                shutil.copyfileobj(source, copy_file)
+            except BaseException:
+                # Do not leave a partial copy behind.
+                copy_file.close()
+                os.remove(copy_path)
+                raise
+        shutil.copystat(image_path, copy_path)
+
     @staticmethod
     def prepare_image(image_path: str, max_megapixels: float) -> PreparedImage:
         """
@@ -926,16 +1009,13 @@ class FileHelper:
           The API has honored that note in testing, but a redrawn file no
           longer carries it and GID should not depend on it, so the pixels
           themselves are turned upright.
-        - The format is one the API does not accept, or it has several frames.
+        - The format is one the API does not accept, such as HEIC, or it has
+          several frames.
 
         The frame is always kept whole and in proportion: it is never cropped,
         never split into parts, and never enlarged.
         """
-        if Image is None or ImageOps is None:
-            raise ImportError(
-                "The Pillow package is required to prepare images for upload. "
-                "Install it with: pip install Pillow"
-            )
+        FileHelper.require_image_support(image_path)
         with Image.open(image_path) as img:
             source_format = (img.format or "").upper()
             stored_width, stored_height = img.size
@@ -2461,16 +2541,16 @@ class ImageProcessor:
         FileHelper.ensure_folder(self.described_folder_path)
 
         # Build new filename
-        _, ext = os.path.splitext(result.image_path)
+        ext = FileHelper.copy_extension(result.image_path)
         base_name = short_desc
-        new_image_name = f"{base_name}{ext.lower()}"
+        new_image_name = f"{base_name}{ext}"
         new_image_path = os.path.join(self.described_folder_path, new_image_name)
         
         # Handle collisions - limit to 100 attempts to avoid infinite loop
         counter = 2
         max_attempts = 100
         while os.path.exists(new_image_path) and counter <= max_attempts:
-            alt_name = f"{base_name} {counter}{ext.lower()}"
+            alt_name = f"{base_name} {counter}{ext}"
             alt_path = os.path.join(self.described_folder_path, alt_name)
             if not os.path.exists(alt_path):
                 new_image_name = alt_name
@@ -2484,7 +2564,7 @@ class ImageProcessor:
             return
         
         try:
-            shutil.copy2(result.image_path, new_image_path)
+            FileHelper.write_described_copy(result.image_path, new_image_path)
         except Exception as e:
             logger.error(f"Error copying {result.image_path} to {new_image_path}: {str(e)}")
             return
