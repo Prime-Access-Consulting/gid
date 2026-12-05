@@ -70,7 +70,7 @@ def open_path(path: str) -> None:
 
 @dataclass
 class RunResult:
-    """What a finished run shows: one row per described image."""
+    """What a finished run shows: (original filename, short, long) for each image."""
     rows: List[Tuple[str, str, str]] = field(default_factory=list)
     workbook_path: Optional[str] = None
     described_folder: Optional[str] = None
@@ -304,8 +304,10 @@ class MainFrame(wx.Frame):
 
         results_label = wx.StaticText(panel, label="&Results:")
         self.results = wx.ListCtrl(panel, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
-        self.results.InsertColumn(0, "File", width=self.FromDIP(220))
-        self.results.InsertColumn(1, "Short description", width=self.FromDIP(500))
+        # One column, so a screen reader reads each row once: its short description, which
+        # for a copied image is also its new file name without the extension.
+        self.results.InsertColumn(0, "Short description", width=self.FromDIP(700))
+        self.results.Bind(wx.EVT_SIZE, self.on_results_size)
         stacked(results_label, self.results, 2, 90)
 
         long_label = wx.StaticText(panel, label="&Long description:")
@@ -455,11 +457,12 @@ class MainFrame(wx.Frame):
         if os.path.isdir(path):
             processor = gid.ImageProcessor(folder_path=path, config=config)
             processor.process_all()
+            described = processor.described_folder_path
+            # A copied row's ShortDescription is its copy's final name (with any " 2" suffix).
             rows = [
-                (entry.original_filename, as_saved(entry.short_desc) or "(not described yet)", as_saved(entry.long_desc))
+                (entry.original_filename, as_saved(entry.short_desc), as_saved(entry.long_desc))
                 for entry in processor.store.entries
             ]
-            described = processor.described_folder_path if copy_images else None
             return RunResult(rows, processor.workbook_path, described)
         short_desc, long_desc = gid.CLI.describe_single_image(path, config)
         if short_desc == "Error":
@@ -583,8 +586,7 @@ class MainFrame(wx.Frame):
     def show_result(self) -> None:
         self.results.DeleteAllItems()
         for index, (filename, short_desc, _long_desc) in enumerate(self.result.rows):
-            self.results.InsertItem(index, filename)
-            self.results.SetItem(index, 1, short_desc)
+            self.results.InsertItem(index, short_desc or f"{filename}, not described yet")
         self.long_text.SetValue("")
         self.workbook_button.Enable(self.has_workbook())
         self.menu_workbook.Enable(self.has_workbook())
@@ -600,6 +602,11 @@ class MainFrame(wx.Frame):
     def selected_row(self) -> Optional[Tuple[str, str, str]]:
         index = self.results.GetFirstSelected()
         return self.result.rows[index] if 0 <= index < len(self.result.rows) else None
+
+    def on_results_size(self, event) -> None:
+        event.Skip()
+        # Let the only column fill the list's width.
+        wx.CallAfter(lambda: self.results and self.results.SetColumnWidth(0, wx.LIST_AUTOSIZE_USEHEADER))
 
     def on_result_selected(self, event) -> None:
         row = self.selected_row()
@@ -635,7 +642,7 @@ class MainFrame(wx.Frame):
                 wx.TheClipboard.SetData(wx.TextDataObject(f"{row[1]}\n\n{row[2]}"))
             finally:
                 wx.TheClipboard.Close()
-            self.status_text.SetValue(f"Copied the descriptions of {row[0]}.")
+            self.status_text.SetValue(f"Copied the descriptions of {row[1] or row[0]}.")
 
     def on_open_workbook(self, event) -> None:
         if self.result.workbook_path and os.path.exists(self.result.workbook_path):
