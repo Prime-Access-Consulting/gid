@@ -19,6 +19,8 @@ Accessibility rules followed here:
 - Status, results and the activity log are read-only text fields or lists
   that can be focused and read line by line.
 - Every action is also in the menu bar, with shortcuts.
+- The window shows only plain-language messages. Python tracebacks, warnings
+  and other technical output go to the technical log (Help menu) instead.
 """
 
 import contextlib
@@ -29,18 +31,30 @@ import re
 import subprocess
 import sys
 import threading
+import traceback
 import webbrowser
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import List, Optional, Tuple
 
-import wx
-import wx.adv
+# pythonw.exe has no console, so Python sets the standard streams to None. Logging handlers
+# and print() would then fail on every message, so send console output nowhere; the window
+# shows the log itself. This must run before gid is imported, since gid sets up logging then.
+for _stream_name in ("stdout", "stderr"):
+    if getattr(sys, _stream_name) is None:
+        setattr(sys, _stream_name, open(os.devnull, "w", encoding="utf-8"))
 
-import gid
+import wx  # noqa: E402
+import wx.adv  # noqa: E402
+
+import gid  # noqa: E402
 
 TITLE = "GID - Generate Image Descriptions"
 REPO_URL = "https://github.com/Prime-Access-Consulting/gid"
 PROGRESS_LINE = re.compile(r"^(\d+) of (\d+) ")
+TECHNICAL_LOG = os.path.join(gid.Config.user_config_dir(), "window-technical.log")
+UNEXPECTED_PROBLEM = ("GID stopped because of an unexpected problem. The details were saved in the "
+                      "technical log: choose Help, then Open Technical Log, to see or share them.")
 
 
 def open_path(path: str) -> None:
@@ -60,6 +74,75 @@ class RunResult:
     workbook_path: Optional[str] = None
     described_folder: Optional[str] = None
     errors: int = 0
+
+
+class Problem(Exception):
+    """An error whose message is written for the person using GID."""
+
+
+class TechnicalLog(io.TextIOBase):
+    """Collects technical output (tracebacks, Python warnings) in a file, out of the window."""
+
+    lock = threading.Lock()
+
+    def write(self, text: str) -> int:
+        if text:
+            with self.lock:
+                try:
+                    os.makedirs(os.path.dirname(TECHNICAL_LOG), exist_ok=True)
+                    with open(TECHNICAL_LOG, "a", encoding="utf-8") as log_file:
+                        log_file.write(text)
+                except OSError:
+                    pass  # Losing technical detail must never stop a run.
+        return len(text)
+
+    @classmethod
+    def record(cls, heading: str, error: BaseException) -> None:
+        cls().write(f"\n=== {datetime.now():%Y-%m-%d %H:%M:%S} {heading} ===\n"
+                    + "".join(traceback.format_exception(type(error), error, error.__traceback__)))
+
+    @staticmethod
+    def trim() -> None:
+        """Keep the log small: start a new one once it passes 1 MB, keeping the last as .old."""
+        try:
+            if os.path.getsize(TECHNICAL_LOG) > 1_000_000:
+                os.replace(TECHNICAL_LOG, TECHNICAL_LOG + ".old")
+        except OSError:
+            pass
+
+
+def plain_message(error: BaseException) -> Optional[str]:
+    """Return the error's own message if it was written for people, else None.
+
+    GID's own error classes, and the ValueError, ImportError and file errors that
+    gid.py raises itself, carry sentences meant for the person running it. The same types raised deep inside a
+    library, and every other exception, carry technical wording.
+    """
+    if isinstance(error, Problem) or (type(error).__module__ == gid.__name__ and str(error)):
+        return str(error)  # GID's own error classes always carry a plain message.
+    frame = error.__traceback__
+    while frame is not None and frame.tb_next is not None:
+        frame = frame.tb_next
+    raised_by_gid = frame is not None and os.path.basename(frame.tb_frame.f_code.co_filename) in (
+        "gid.py", "gid_gui.py")
+    if raised_by_gid and isinstance(error, (ValueError, ImportError, OSError)) and str(error):
+        return str(error)
+    if isinstance(error, OSError) and error.filename and error.strerror:
+        return f"GID could not use {error.filename}: {error.strerror}."
+    return None
+
+
+@contextlib.contextmanager
+def captured_stderr():
+    """Collect what GID prints to stderr, which outside the window is its plain error text."""
+    buffer = io.StringIO()
+    with contextlib.redirect_stderr(buffer):
+        yield buffer
+
+
+def stderr_lines(buffer: io.StringIO) -> List[str]:
+    lines = [line.strip() for line in buffer.getvalue().splitlines() if line.strip()]
+    return [line[len("Error: "):] if line.startswith("Error: ") else line for line in lines]
 
 
 class LogRelay(logging.Handler):
@@ -140,6 +223,7 @@ class MainFrame(wx.Frame):
         self.menu_sign_out = account_menu.Append(wx.ID_ANY, "Sign &Out")
         help_menu = wx.Menu()
         help_menu.Append(wx.ID_HELP, "GID on &GitHub")
+        self.menu_technical_log = help_menu.Append(wx.ID_ANY, "Open &Technical Log")
         help_menu.Append(wx.ID_ABOUT, "&About GID")
         menu_bar.Append(file_menu, "&File")
         menu_bar.Append(account_menu, "&Account")
@@ -156,6 +240,7 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self.on_sign_out, self.menu_sign_out)
         self.Bind(wx.EVT_MENU, lambda event: self.Close(), id=wx.ID_EXIT)
         self.Bind(wx.EVT_MENU, lambda event: webbrowser.open(REPO_URL), id=wx.ID_HELP)
+        self.Bind(wx.EVT_MENU, self.on_open_technical_log, self.menu_technical_log)
         self.Bind(wx.EVT_MENU, self.on_about, id=wx.ID_ABOUT)
 
     def _build_controls(self) -> None:
@@ -274,7 +359,13 @@ class MainFrame(wx.Frame):
         )
 
     def on_sign_out(self, event) -> None:
-        self.start_job("Signing out of ChatGPT.", lambda: gid.ChatGPTLogin().logout(), "Signed out of ChatGPT.")
+        def sign_out() -> None:
+            with captured_stderr() as printed:
+                gid.ChatGPTLogin().logout()
+            for line in stderr_lines(printed):
+                print(line)  # Goes to the activity log.
+
+        self.start_job("Signing out of ChatGPT.", sign_out, "Signed out of ChatGPT.")
 
     # Choosing what to describe
 
@@ -343,10 +434,12 @@ class MainFrame(wx.Frame):
         options = (["--auth", "api-key"] if use_api_key else ["--auth", "chatgpt"])
         options += ([] if copy_images else ["--no-copy"]) + ["--", path]
         args = gid.CLI.build_parser().parse_args(options)
-        try:
-            config = gid.CLI.get_config(args)
-        except SystemExit:
-            raise ValueError("GID could not read its settings. See the activity log.")
+        with captured_stderr() as printed:
+            try:
+                config = gid.CLI.get_config(args)
+            except SystemExit:
+                reason = " ".join(stderr_lines(printed)) or "Check config.json and the prompt files."
+                raise Problem(f"GID could not read its settings. {reason}")
         gid.CLI.select_auth(args, config)
 
         def as_saved(text: str) -> str:
@@ -364,7 +457,7 @@ class MainFrame(wx.Frame):
             return RunResult(rows, processor.workbook_path, described)
         short_desc, long_desc = gid.CLI.describe_single_image(path, config)
         if short_desc == "Error":
-            raise ValueError(long_desc)
+            raise Problem(long_desc)
         return RunResult([(os.path.basename(path), as_saved(short_desc), as_saved(long_desc))])
 
     # Running jobs off the window's thread
@@ -381,12 +474,17 @@ class MainFrame(wx.Frame):
         self.on_log(status, logging.INFO)
 
         def run():
-            relay = StreamRelay(self)
+            # GID's printed messages (sign-in links, account notes) go to the activity log.
+            # Anything on stderr is technical by now and goes to the technical log.
             try:
-                with contextlib.redirect_stderr(relay), contextlib.redirect_stdout(relay):
+                with contextlib.redirect_stderr(TechnicalLog()), contextlib.redirect_stdout(StreamRelay(self)):
                     outcome = work()
                 wx.CallAfter(self.on_job_done, outcome, None, done_status)
             except Exception as e:  # Reported in the window; the run never crashes the app.
+                message = plain_message(e)
+                if message is None:
+                    TechnicalLog.record(status, e)
+                    e = Problem(UNEXPECTED_PROBLEM)
                 wx.CallAfter(self.on_job_done, None, e, done_status)
 
         threading.Thread(target=run, daemon=True).start()
@@ -527,6 +625,12 @@ class MainFrame(wx.Frame):
 
     # Window
 
+    def on_open_technical_log(self, event) -> None:
+        if os.path.exists(TECHNICAL_LOG):
+            open_path(TECHNICAL_LOG)
+        else:
+            wx.MessageBox("GID has not recorded any technical problems.", TITLE, wx.OK | wx.ICON_INFORMATION, self)
+
     def on_about(self, event) -> None:
         info = wx.adv.AboutDialogInfo()
         info.SetName("GID")
@@ -546,6 +650,11 @@ class MainFrame(wx.Frame):
 
 
 def main() -> None:
+    TechnicalLog.trim()
+    # Errors outside a run (in a menu command, say) are recorded too, never shown raw.
+    sys.excepthook = lambda kind, error, tb: TechnicalLog.record("Unexpected error in the window", error)
+    threading.excepthook = lambda hook: TechnicalLog.record(f"Unexpected error in {hook.thread.name}",
+                                                            hook.exc_value)
     if sys.platform == "win32":
         try:
             import ctypes

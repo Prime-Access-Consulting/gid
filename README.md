@@ -16,7 +16,7 @@ To update, close GID and double-click **Update GID.bat**. It downloads the lates
 
 ## Desktop Window (Preview)
 
-`gid_gui.py` is an early desktop window for GID, built from native controls with wxPython so that screen readers, keyboard navigation, high contrast, and text scaling work as in other Windows apps. It runs the same descriptions as `gid.py --interactive`: choose or drop an image or folder, select **Describe**, and read the results in the window. Folder runs also write the usual workbook and `Described/` copies. Sign in from the **Account** menu. Copying a row's descriptions and opening the `Described/` folder are in the results list's context menu and the **File** menu.
+`gid_gui.py` is an early desktop window for GID, built from native controls with wxPython so that screen readers, keyboard navigation, high contrast, and text scaling work as in other Windows apps. It runs the same descriptions as `gid.py --interactive`: choose or drop an image or folder, select **Describe**, and read the results in the window. Folder runs also write the usual workbook and `Described/` copies. Sign in from the **Account** menu. Copying a row's descriptions and opening the `Described/` folder are in the results list's context menu and the **File** menu. The window shows only plain-language messages; if something unexpected goes wrong, it says so and saves the technical details to a log you can open from the **Help** menu.
 
 It is not part of **Start GID.bat** yet. To try it:
 
