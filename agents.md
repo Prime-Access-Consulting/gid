@@ -6,11 +6,15 @@ Generate short and long textual descriptions for images using the OpenAI API. Th
 ## Repository Layout
 - `gid.py`: single entry point, all logic lives here
 - `config.json.sample`: sample config (copy to `config.json` to override defaults)
-- `requirements.txt`: depends on `openai>=1.0.0`, `openpyxl>=3.1.2` (the workbook store), and `Pillow>=9.1.0` (image preparation before upload)
+- `requirements.txt`: OpenAI SDK, openpyxl (workbooks), Pillow (image preparation), HTTPX, PyJWT with cryptography (ChatGPT sign-in), filelock (serialized refresh), and pywin32 (Windows credential protection)
 - `README.md`: user-facing docs
+- `Start GID.bat`: double-click Windows setup and launcher. Creates a per-user virtual environment and starts `gid.py --interactive`. Accepts a dropped image or folder.
 
 ## Run Commands
 ```bash
+# Sign in with ChatGPT on this computer, then use the normal image and folder commands
+python3 gid.py --login
+
 # Process a folder of images (creates the descriptions workbook and optional copies)
 python3 gid.py /path/to/images
 
@@ -52,6 +56,9 @@ python3 gid.py /path/to/images --verbose
 - `path` (positional): folder or image file path; with `--recurse`, this must be a bare folder name filter
 - `--recurse`: recursively process image-containing folders from cwd; optional positional values filter by folder name; skips generated `Described` folders, hidden folders, source-control folders, and common environment/cache folders
 - `-k`, `--api-key`: OpenAI API key
+- `--login [PROFILE]`, `--logout`, `--auth-status`: standalone commands for GID’s local ChatGPT connection
+- `-i`, `--interactive` (also accepts `--guided`): offers image/folder selection when no path is supplied. Uses ChatGPT sign-in unless API-key billing is explicitly selected. Offline folder actions skip sign-in.
+- `--auth {chatgpt,api-key}`: select billing for this run. A selected ChatGPT profile takes precedence over config and environment keys. An explicit `--api-key` selects API billing. Plan failures stop the run without changing billing methods.
 - `-m`, `--model`: OpenAI model ID, passed directly to the API
 - `-p`, `--prompt`: system prompt file stem from a searched `prompts/` directory, e.g. `web` for `prompts/web.md`
 - `--reasoning-effort`: reasoning effort for supported models; choices are `none`, `low`, `medium`, `high`, `xhigh`, `max` (`gpt-6.2-sol` rejects `none`; a rejected value is a fatal error, like an unsupported temperature)
@@ -121,7 +128,9 @@ Prompt fields can be inline prompt text or prompt file references. Bare path-lik
 
 ## OpenAI Call Behavior (Important)
 - Uses the Responses API with `input_image` content and `instructions` for the system prompt.
-- Sends `max_output_tokens=<max_tokens>` and includes `temperature` only when it differs from the default 1.0. If a model rejects temperature, GID raises a fatal configuration error instead of processing the rest of the batch.
+- API-key mode sends `max_output_tokens=<max_tokens>` and includes `temperature` only when it differs from the default 1.0. If a model rejects temperature, GID raises a fatal configuration error instead of processing the rest of the batch.
+- ChatGPT plan mode uses OpenAI’s public-client OAuth flow with a loopback callback, verified ID tokens, protected per-user storage, and serialized refresh. It checks the account’s model catalog and streams Responses with `store=false`. Only completed descriptions are accepted. Explicit temperature and length settings are unsupported on this route.
+- For a ChatGPT plan, prefer the configured model, then the bundled Sol default, then other listed image models in catalog order. Share the selection across folder workers and rewrites. Only model-specific rejections advance this list. Plan limits and sign-in errors stop the run.
 - Sends `reasoning={"effort": <reasoning_effort>}` from config/CLI unless reasoning is disabled with config `null` or `--no-reasoning`. The default is `medium`.
 - If a row has `Context`, it is appended to the prompt as additional image facts (treated as true).
 - The request text ends with the frame orientation (`landscape`, `portrait`, or `square`) measured from the upright pixel size, rendered through `prompt.orientation_template` (`{orientation}` placeholder; composites list one entry per image; an empty template sends nothing). The bundled prompt closes the long description with it and mentions rotation or tilt only when unmistakable. Do not ask the model to judge the frame's shape itself: it has called portrait frames landscape.

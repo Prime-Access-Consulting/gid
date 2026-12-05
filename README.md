@@ -2,6 +2,16 @@
 
 GID is a Python CLI for generating short, filename-friendly image descriptions and longer human-readable descriptions with an OpenAI model. It can process one image, one folder, or many folders recursively, and stores folder results in a resumable Excel workbook that reviewers can edit directly.
 
+## Start on Windows
+
+[Download GID as a ZIP](https://github.com/Prime-Access-Consulting/gid/archive/refs/heads/main.zip)
+
+1. In File Explorer, select **Extract All** on the GID ZIP. Open the extracted folder and double-click **Start GID.bat**.
+2. On the first run, the launcher prepares GID and opens your browser for ChatGPT sign-in. If Python is missing, it offers to install it for your Windows account. Choose your ChatGPT account, allow GID to use your plan, and return to the GID window.
+3. Press **1** to browse for an image or **2** to browse for a folder, then press **Enter**. You can also paste a path. For one image, GID prints the descriptions in the window. For a folder, it displays the location of the Excel workbook.
+
+Next time, open **Start GID.bat** again or drop an image or folder onto it. You can press Enter at the chooser to finish immediately after setup. The launcher keeps its Python packages under `%LOCALAPPDATA%\GID\venv` and runs the same `gid.py --interactive` command available from a terminal.
+
 ## What It Does
 
 - Generates both short and long descriptions for image files.
@@ -21,10 +31,10 @@ GID is a Python CLI for generating short, filename-friendly image descriptions a
 
 ### Prerequisites
 
-- Python 3.7+
-- An OpenAI API key with access to the configured model. The default model ID is `gpt-6.2-sol`.
+- Python 3.8+
+- A ChatGPT account that can authorize plan usage in GID, or an OpenAI API key with access to the configured model. GID defaults to `gpt-6.2-sol`.
 
-### Setup
+### Command-line setup
 
 1. Clone the repository:
 
@@ -41,7 +51,15 @@ GID is a Python CLI for generating short, filename-friendly image descriptions a
 
    On Windows, use `py -3` or `python` if that command points to Python 3.
 
-3. Set your API key with one of these methods:
+3. To use your ChatGPT plan, run:
+
+   ```bash
+   python gid.py --login
+   ```
+
+   Choose your account and workspace in the browser and allow GID to use your ChatGPT plan. Return to the terminal for confirmation. You can then run `python gid.py photo.jpg` or pass a folder. GID prints the selected account to stderr so single-image stdout contains only the descriptions.
+
+   To use API billing instead, set your own API key:
 
    ```bash
    # Linux/macOS
@@ -61,6 +79,8 @@ GID is a Python CLI for generating short, filename-friendly image descriptions a
    ```
 
 ## Quick Start
+
+Open the chooser with `python gid.py -i` or `python gid.py --interactive`. You can also pass a path to skip the chooser, or combine interactive mode with folder options such as `--no-copy`. Running `python gid.py` with no arguments prints command-line help. Passing a path directly processes it without opening the chooser.
 
 Process a folder of images:
 
@@ -85,6 +105,18 @@ python3 gid.py /path/to/image.jpg
 ```
 
 Single-image mode prints the short description and long description to stdout. It does not write files.
+
+### Manage your ChatGPT sign-in
+
+- Run `python gid.py --auth-status` to see the default billing method, profile name, and sign-in state. Review plan usage and set limits in [ChatGPT Settings](https://chatgpt.com/settings/usage).
+- After `--login`, GID prefers the selected ChatGPT profile even if `OPENAI_API_KEY` or a folder config contains a key. To use your existing key for one run, pass `--auth api-key`. Passing `--api-key` also selects API billing for that run.
+- Run `python gid.py --login work` to connect a separately named account or workspace. Use `--login` alone to reconnect the current profile, or `--login default` to return to a profile named `default`.
+- Run `python gid.py --logout` to revoke the active session and remove its tokens from this computer. The profile stays selected so a later run prompts for sign-in. Use `--auth api-key` to switch billing explicitly.
+- GID saves credentials under your user account in `~/.config/gid/chatgpt.session`. Windows encrypts the file for the current user. On macOS and Linux only the owner has file permissions. Anyone you share GID with signs in on their own computer.
+- GID uses the requested model when your ChatGPT account offers it. If it is unavailable, GID prefers `gpt-6.2-sol`, then tries other listed image models in the order supplied by your account. GID names each fallback in the terminal. API-key runs use the exact configured model.
+- If a plan limit stops a folder run, completed descriptions are saved. Rerun the same command when usage is available again.
+
+ChatGPT plan requests use streaming. This route supports image descriptions and reasoning effort. Temperature and output-token limits require API-key mode. Leave both at their config defaults and omit `--temperature` and `--length` when using your ChatGPT plan. [OpenAI’s supported request options](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
 Recursively process every image-containing folder below the current directory:
 
@@ -134,18 +166,18 @@ Use a specific model:
 python3 gid.py /path/to/images --model gpt-6.2-astra
 ```
 
-Adjust temperature:
+Adjust temperature with an API key:
 
 ```bash
-python3 gid.py /path/to/images --temperature 0.7
+python3 gid.py /path/to/images --auth api-key --temperature 0.7
 ```
 
 Temperature defaults to `1.0`. GID only sends `temperature` when it differs from the default; if the selected model rejects temperature, GID exits with a clear error instead of continuing through the batch.
 
-Adjust max output tokens:
+Adjust max output tokens with an API key:
 
 ```bash
-python3 gid.py /path/to/images --length 1200
+python3 gid.py /path/to/images --auth api-key --length 1200
 ```
 
 The `--length` value is the model's whole output budget, including any reasoning tokens. If a response is cut off at that limit, GID retries once with double the budget and reports an error for that image if it is still cut off, rather than saving a truncated description.
@@ -267,7 +299,7 @@ Key settings:
 | Setting | Notes |
 | --- | --- |
 | `api.api_key` | Optional; prefer `OPENAI_API_KEY` or `--api-key` for secrets. |
-| `api.model` | Model ID passed directly to the OpenAI API. GID does not resolve aliases such as `latest` or `5`. |
+| `api.model` | Preferred model ID on a ChatGPT plan. In API-key mode, GID sends the exact ID. |
 | `parameters.temperature` | Sampling temperature. Not every model supports this parameter. |
 | `parameters.max_tokens` | Maximum response tokens, mapped to `max_output_tokens`, which includes reasoning tokens. A response cut off at this limit is retried once with double the budget. |
 | `parameters.reasoning_effort` | `none`, `low`, `medium`, `high`, `xhigh`, `max`, or `null` to omit reasoning. Models accept different subsets: `gpt-6.2-sol` takes `low` through `max` and rejects `none`. A value the model rejects stops the run before any other image is sent. |
@@ -362,7 +394,8 @@ Unless `--no-copy` is set, processed images are copied to `Described/` with file
 ## CLI Reference
 
 ```text
-usage: gid.py [-h] [--recurse] [-t TEMPERATURE] [-l LENGTH] [-n] [-k API_KEY]
+usage: gid.py [-h] [--login [PROFILE] | --logout | --auth-status | -i]
+              [--auth {chatgpt,api-key}] [--recurse] [-t TEMPERATURE] [-l LENGTH] [-n] [-k API_KEY]
               [-w WORKERS] [-v] [-c CONFIG] [--init] [--force-init]
               [--composites | --no-composites] [--show-composites]
               [--write-sample-config [PATH]] [-m MODEL] [-p NAME]
@@ -375,6 +408,13 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+  --login [PROFILE]     Connect or reconnect a ChatGPT account in your browser.
+  --logout              Sign out of the active ChatGPT profile.
+  --auth-status         Show the default billing method and saved profiles.
+  -i, --interactive     Choose an image or folder. Accepts an optional path.
+                        The earlier --guided spelling is also supported.
+  --auth {chatgpt,api-key}
+                        Select the billing method for this run.
   --recurse             Recursively process image-containing folders from the
                         current directory. An optional positional value
                         filters by folder name.

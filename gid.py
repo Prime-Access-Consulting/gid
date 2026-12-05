@@ -40,7 +40,14 @@ import json
 import csv
 import copy
 import tempfile
+import secrets
+import time
+import uuid
+import webbrowser
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 from typing import Tuple, List, Dict, Optional, Any, Set
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -127,6 +134,312 @@ class UnsupportedModelParameterError(ValueError):
 
 class ResponseIncompleteError(ValueError):
     """Raised when the model stopped before finishing its response."""
+
+
+class ChatGPTError(ValueError):
+    """A ChatGPT connection or plan problem that should stop the run."""
+
+    @classmethod
+    def request_failed(cls, code, message, *, status=None, request_id=None):
+        details = [str(value) for value in (status, code, request_id) if value]
+        diagnostic = f" ({', '.join(details)})" if details else ""
+        if code == "subscription_sharing_usage_limit_exceeded" or status == 429:
+            recovery = f"Review your plan limits at {ChatGPTLogin.USAGE} and rerun GID when usage is available."
+        elif status == 401 or code == "subscription_sharing_invalid_user":
+            recovery = "Run python gid.py --login to reconnect the selected account."
+        elif status == 403 or code == "subscription_sharing_user_not_eligible":
+            recovery = "Check whether the selected account or workspace permits ChatGPT plan usage in GID."
+        elif status == 503 or code in ("subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"):
+            recovery = "Your login is saved. Try again later."
+        else:
+            recovery = ""
+        return cls(f"ChatGPT request failed{diagnostic}. {message} {recovery}".strip())
+
+
+class ChatGPTSignInRequired(ChatGPTError):
+    """The user must authorize a session in their browser."""
+
+
+def plan_model_unavailable(code, param):
+    """Only a model-specific rejection permits trying another model on the same plan."""
+    return code in ("model_not_found", "model_not_available", "model_access_denied", "unsupported_model", "model_not_supported") or (
+        param == "model" and code == "subscription_sharing_unsupported_capability"
+    )
+
+
+class ChatGPTLogin:
+    """A local public OAuth client. Registrations and rotating tokens stay on this device."""
+
+    ISSUER = "https://auth.openai.com"
+    RESOURCE = "https://api.openai.com/v1"
+    USAGE = "https://chatgpt.com/settings/usage"
+    PLAN_SCOPE = "chatgpt.tokens.use.direct"
+    NEW_CLIENT = "dynamic_agent_client"
+    INVALID_REFRESH = {
+        "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
+        "refresh_token_invalidated", "refresh_token_reused"
+    }
+
+    def __init__(self):
+        self.path = Path(Config.user_config_dir()) / "chatgpt.session"
+
+    def read(self):
+        try:
+            data = self.path.read_bytes()
+            if os.name == "nt":
+                import win32crypt
+                _, data = win32crypt.CryptUnprotectData(data, None, None, None, 1)
+            state = json.loads(data)
+            if not isinstance(state["profiles"], dict) or not state["host"]:
+                raise ValueError()
+            return state
+        except FileNotFoundError:
+            return {"host": uuid.uuid4().urn, "profiles": {}, "active": None}
+        except Exception as exc:
+            raise ChatGPTError(f"Cannot read your protected GID sign-in file at {self.path}.") from exc
+
+    def save(self, state):
+        # mkstemp creates a private file on Unix. DPAPI binds its contents to the Windows user.
+        data = json.dumps(state).encode("utf-8")
+        if os.name == "nt":
+            import win32crypt
+            data = win32crypt.CryptProtectData(data, "GID ChatGPT session", None, None, None, 1)
+        fd, name = tempfile.mkstemp(dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(name, self.path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+    @contextmanager
+    def locked(self):
+        from filelock import FileLock, Timeout
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            with FileLock(str(self.path) + ".lock", timeout=30):
+                yield
+        except Timeout as exc:
+            raise ChatGPTError("Another GID process is updating your ChatGPT sign-in. Try again shortly.") from exc
+
+    @classmethod
+    def browser_code(cls, profile, host, verifier, nonce):
+        state = secrets.token_urlsafe(32)
+        launch_path = "/continue/" + secrets.token_urlsafe(24)
+        result = {}
+
+        class Callback(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass  # Callback URLs contain one-time credentials.
+
+            def do_GET(self):
+                url = urlsplit(self.path)
+                status, message = 404, "Unknown GID sign-in page."
+                if self.headers.get("Host") != address:
+                    status, message = 400, "Invalid GID callback host."
+                elif url.path == launch_path:
+                    self.send_response(302)
+                    self.send_header("Location", authorize_url)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.end_headers()
+                    return
+                elif url.path == "/auth/callback":
+                    values = parse_qs(url.query)
+                    if values.get("state") == [state]:
+                        result.update(values)
+                        status, message = 200, "Return to GID in your terminal to finish signing in."
+                    else:
+                        status, message = 400, "This callback does not match the pending GID sign-in."
+                self.send_response(status)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(message.encode())
+
+            def setup(self):
+                self.request.settimeout(5)
+                super().setup()
+
+        with HTTPServer(("127.0.0.1", 0), Callback) as server:
+            address = f"127.0.0.1:{server.server_port}"
+            redirect_uri = f"http://{address}/auth/callback"
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            params = {
+                "client_id": profile.get("client_id", cls.NEW_CLIENT), "ext_agent_host_id": host,
+                "response_type": "code", "redirect_uri": redirect_uri, "resource": cls.RESOURCE,
+                "scope": f"openid profile email offline_access resource.invoke {cls.PLAN_SCOPE}",
+                "state": state, "nonce": nonce, "code_challenge_method": "S256",
+                "code_challenge": challenge.rstrip(b"=").decode()
+            }
+            if "client_id" not in profile:
+                params["agent_name_hint"] = "GID"
+            else:
+                tokens = profile.get("tokens", {})
+                if tokens.get("id_token"):
+                    params["id_token_hint"] = tokens["id_token"]
+                if profile.get("email"):
+                    params["login_hint"] = profile["email"]
+                if tokens and cls.PLAN_SCOPE not in tokens["scopes"]:
+                    params["prompt"] = "consent"
+            authorize_url = cls.ISSUER + "/api/accounts/authorize?" + urlencode(params)
+            launch_url = f"http://{address}{launch_path}"
+            print("Continue with ChatGPT in your browser. If it does not open, visit this link "
+                  f"on this computer:\n{launch_url}", file=sys.stderr)
+            webbrowser.open(launch_url)
+            deadline = time.monotonic() + 300
+            server.timeout = 1
+            while not result and time.monotonic() < deadline:
+                server.handle_request()
+        if not result:
+            raise ChatGPTError("ChatGPT sign-in timed out. Run --login to try again.")
+        if "error" in result:
+            raise ChatGPTError("ChatGPT did not authorize this sign-in. Run --login to try again.")
+        client_ids = result.get("client_id", [profile.get("client_id")])
+        codes = result.get("code", [])
+        if (len(codes) != 1 or len(client_ids) != 1 or not client_ids[0]
+                or client_ids[0] == cls.NEW_CLIENT or profile.get("client_id", client_ids[0]) != client_ids[0]):
+            raise ChatGPTError("ChatGPT returned an incomplete or mismatched registration. Run --login again.")
+        return client_ids[0], codes[0], redirect_uri
+
+    @classmethod
+    def verify_identity(cls, encoded_token, client_id, nonce):
+        import jwt
+        try:
+            jwks = jwt.PyJWKClient(cls.ISSUER + "/.well-known/jwks.json", timeout=10)
+            key = jwks.get_signing_key_from_jwt(encoded_token)
+            claims = jwt.decode(encoded_token, key.key, algorithms=["RS256"], issuer=cls.ISSUER,
+                                audience=client_id, options={"require": ["sub", "exp", "iat", "nonce"]})
+            if (claims["nonce"] != nonce or not claims["sub"]
+                    or claims.get("azp", client_id) != client_id
+                    or (isinstance(claims["aud"], list) and len(claims["aud"]) > 1 and "azp" not in claims)):
+                raise ValueError()
+            return claims
+        except (ValueError, TypeError, jwt.PyJWTError) as exc:
+            raise ChatGPTError("GID could not verify the identity returned by ChatGPT. Run --login again.") from exc
+
+    def exchange(self, state, profile, **grant):
+        import httpx
+        try:
+            response = httpx.post(self.ISSUER + "/api/accounts/oauth/token", timeout=20, data={
+                "client_id": profile["client_id"], "resource": self.RESOURCE, **grant
+            })
+            if not response.is_success:
+                code = response.json().get("error")
+                if isinstance(code, dict):
+                    code = code.get("code")
+                if grant["grant_type"] == "refresh_token" and code in self.INVALID_REFRESH:
+                    profile.pop("tokens", None)
+                    self.save(state)
+                    raise ChatGPTSignInRequired("Your ChatGPT session expired. Run python gid.py --login.")
+                raise ChatGPTError(f"ChatGPT token exchange failed (HTTP {response.status_code}). "
+                                   "Run --login again if authorization has expired.")
+            raw = response.json()
+            previous = profile.get("tokens", {}) if grant["grant_type"] == "refresh_token" else {}
+            scopes = raw["scope"].split() if "scope" in raw else previous.get("scopes", [])
+            if not raw["access_token"] or raw["token_type"].lower() != "bearer" or int(raw["expires_in"]) < 1:
+                raise ValueError()
+            return {
+                "access_token": raw["access_token"],
+                "refresh_token": raw.get("refresh_token") or previous.get("refresh_token"),
+                "expires_at": time.time() + int(raw["expires_in"]), "scopes": scopes,
+                "id_token": raw.get("id_token") or previous.get("id_token")
+            }
+        except ChatGPTError:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ChatGPTError("Could not exchange credentials with OpenAI. Check your connection and try again.") from exc
+
+    def login(self, name):
+        with self.locked():
+            state = self.read()
+            name = name or state["active"] or "default"
+            profile = state["profiles"].setdefault(name, {})
+            self.save(state)  # Keep the host ID stable even if the browser flow is interrupted.
+            verifier, nonce = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
+            client_id, code, redirect = self.browser_code(profile, state["host"], verifier, nonce)
+            if any(p.get("client_id") == client_id for n, p in state["profiles"].items() if n != name):
+                raise ChatGPTError("That registration already belongs to a different GID profile.")
+            profile["client_id"] = client_id
+            self.save(state)  # An expired code can be retried with this issued client ID.
+            tokens = self.exchange(state, profile, grant_type="authorization_code", code=code,
+                                   code_verifier=verifier, redirect_uri=redirect)
+            claims = self.verify_identity(tokens["id_token"], client_id, nonce)
+            if profile.get("subject", claims["sub"]) != claims["sub"]:
+                raise ChatGPTError("The account returned by ChatGPT differs from this saved registration.")
+            profile.update(subject=claims["sub"], email=claims.get("email", ""), tokens=tokens)
+            state["active"] = name
+            self.save(state)
+            if self.PLAN_SCOPE not in tokens["scopes"]:
+                raise ChatGPTError("Signed in, but ChatGPT plan usage is disabled. Run --login to enable it.")
+            print(f"Using the ChatGPT plan for {name} ({profile['email'] or 'verified account'}). "
+                  f"Manage usage at {self.USAGE}.", file=sys.stderr)
+
+    def logout(self):
+        import httpx
+        with self.locked():
+            state = self.read()
+            profile = state["profiles"].get(state["active"], {})
+            tokens = profile.pop("tokens", None)
+            if not tokens:
+                print("GID is already signed out of ChatGPT.")
+                return
+            confirmed = False
+            if tokens.get("refresh_token"):
+                try:
+                    discovery = httpx.get(self.ISSUER + "/.well-known/openid-configuration", timeout=10)
+                    discovery.raise_for_status()
+                    endpoint = discovery.json()["revocation_endpoint"]
+                    if urlsplit(endpoint)[:2] != ("https", "auth.openai.com"):
+                        raise ValueError()
+                    for attempt in range(2):
+                        try:
+                            response = httpx.post(endpoint, timeout=10, data={
+                                "client_id": profile["client_id"], "token": tokens["refresh_token"],
+                                "token_type_hint": "refresh_token"
+                            })
+                            confirmed = response.status_code == 200
+                            if response.status_code < 500:
+                                break
+                        except httpx.RequestError:
+                            pass
+                        if attempt == 0:
+                            time.sleep(1)
+                except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                    pass
+            self.save(state)
+            print("Signed out of ChatGPT on this device.")
+            if not confirmed:
+                print("Remote revocation was unconfirmed. You can disconnect GID in ChatGPT Settings.", file=sys.stderr)
+
+    def access_token(self, name):
+        state = self.read()
+        tokens = state["profiles"].get(name, {}).get("tokens") or {}
+        if (state["active"] == name and self.PLAN_SCOPE in tokens.get("scopes", [])
+                and tokens.get("expires_at", 0) > time.time() + 60):
+            return tokens["access_token"]
+        # Another process may already have rotated the token while we waited.
+        with self.locked():
+            state = self.read()
+            profile = state["profiles"].get(name, {})
+            tokens = profile.get("tokens")
+            if state["active"] != name or not tokens:
+                raise ChatGPTSignInRequired("ChatGPT sign-in changed or expired. Run --login before continuing.")
+            if self.PLAN_SCOPE not in tokens["scopes"]:
+                raise ChatGPTSignInRequired("ChatGPT plan usage is disabled. Run --login to enable it.")
+            if tokens["expires_at"] <= time.time() + 60:
+                if not tokens["refresh_token"]:
+                    raise ChatGPTSignInRequired("Your ChatGPT session needs renewal. Run --login.")
+                tokens = self.exchange(state, profile, grant_type="refresh_token", refresh_token=tokens["refresh_token"])
+                profile["tokens"] = tokens
+                self.save(state)
+                if self.PLAN_SCOPE not in tokens["scopes"]:
+                    raise ChatGPTSignInRequired("ChatGPT plan permission has changed. Run --login.")
+            return tokens["access_token"]
 
 
 # Smart punctuation is normalized to ASCII in workbook text and in generated filenames.
@@ -1076,7 +1389,8 @@ class ImageDescriber:
         short_retry_prompt: Optional[str] = None,
         short_description_max_words: Optional[int] = None,
         max_image_megapixels: float = DEFAULT_MAX_IMAGE_MEGAPIXELS,
-        orientation_template: Optional[str] = None
+        orientation_template: Optional[str] = None,
+        chatgpt_profile: Optional[str] = None
     ):
         if OpenAI is None:
             raise ImportError(
@@ -1094,7 +1408,17 @@ class ImageDescriber:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.reasoning_effort = Config.normalize_reasoning_effort(reasoning_effort)
-        self.client = OpenAI(api_key=api_key)
+        self.chatgpt_profile = chatgpt_profile
+        if chatgpt_profile:
+            # ChatGPT credentials are scoped to OpenAI, irrespective of API-key environment settings.
+            self.login = ChatGPTLogin()
+            self.client = OpenAI(api_key="unused", base_url=self.login.RESOURCE, organization="",
+                                 project="", max_retries=0)
+            self.catalog_lock = Lock()
+            self.plan_models = None
+            self.plan_error = None
+        else:
+            self.client = OpenAI(api_key=api_key)
         if not system_prompt:
             raise ValueError("Missing prompt configuration value: system_prompt.")
         if not instructions_prompt:
@@ -1396,12 +1720,13 @@ class ImageDescriber:
 
     def _base_response_params(self) -> Dict[str, Any]:
         """Return the model, token, temperature, and reasoning parameters shared by every call."""
-        params: Dict[str, Any] = {
-            "model": self.model,
-            "max_output_tokens": self.max_tokens
-        }
-        if self.temperature is not None and self.temperature != 1.0:
-            params["temperature"] = self.temperature
+        params: Dict[str, Any] = {"model": self.model}
+        if self.chatgpt_profile:
+            params.update(store=False, stream=True)
+        else:
+            params["max_output_tokens"] = self.max_tokens
+            if self.temperature is not None and self.temperature != 1.0:
+                params["temperature"] = self.temperature
         if self.reasoning_effort is not None:
             params["reasoning"] = {"effort": self.reasoning_effort}
         return params
@@ -1420,9 +1745,112 @@ class ImageDescriber:
         reason = getattr(details, "reason", None) if details is not None else None
         return reason or "unknown"
 
+    def _select_plan_model(self, token, rejected=None):
+        import httpx
+        with self.catalog_lock:
+            if self.plan_error:
+                raise ChatGPTError(self.plan_error)
+            previous = None
+            if self.plan_models is None:
+                response = httpx.get(self.login.RESOURCE + "/models", timeout=20,
+                                     headers={"Authorization": f"Bearer {token}"})
+                response.raise_for_status()
+                models = []
+                for entry in response.json()["models"]:
+                    slug = entry.get("slug")
+                    if not slug or entry.get("visibility") != "list":
+                        continue
+                    modalities = entry.get("input_modalities")
+                    if modalities is None and slug in (self.model, DEFAULT_MODEL):
+                        # Older catalogs omit modalities. Keep accepting the configured model and known Sol default.
+                        modalities = ["image"]
+                    if "image" not in (modalities or []):
+                        continue
+                    levels = entry.get("supported_reasoning_levels")
+                    if slug != self.model and self.reasoning_effort and levels is not None:
+                        if not any(level.get("effort") == self.reasoning_effort for level in levels):
+                            continue
+                    models.append(slug)
+                preferred = [slug for slug in (self.model, DEFAULT_MODEL) if slug in models]
+                self.plan_models = list(dict.fromkeys(preferred + models))
+                previous = self.model
+            elif self.plan_models and self.plan_models[0] == rejected:
+                # Several folder workers can receive the same rejection. Advance only once.
+                previous = self.plan_models.pop(0)
+            if not self.plan_models:
+                raise ChatGPTError("This ChatGPT account has no available image model for these settings. "
+                                   "Check the selected account or workspace and its model access.")
+            selected = self.plan_models[0]
+            if previous and previous != selected:
+                logger.info(f"{previous} is unavailable for this run. Using {selected} on your ChatGPT plan.")
+            return selected
+
+    def _stream_plan_model(self, token, params):
+        """Return None only when OpenAI explicitly rejects this model before completing the request."""
+        from openai import APIError
+        try:
+            with self.client.with_options(api_key=token).responses.create(**params) as stream:
+                for event in stream:
+                    if event.type == "response.completed":
+                        if event.response is None:
+                            raise ResponseIncompleteError("The completed ChatGPT event contained no response.")
+                        return event.response
+                    if event.type == "response.incomplete":
+                        reason = self._incomplete_reason(event.response) or "unknown"
+                        raise ResponseIncompleteError(f"ChatGPT returned an incomplete description ({reason}).")
+                    if event.type in ("response.failed", "error"):
+                        # Some SDK versions leave a response containing a new error code as a dict.
+                        error = event
+                        if event.type == "response.failed":
+                            response = event.response
+                            error = response.get("error") if isinstance(response, dict) else response.error
+                        if not isinstance(error, dict):
+                            error = error.model_dump() if error else {}
+                        code = error.get("code") or "unknown_error"
+                        if plan_model_unavailable(code, error.get("param")):
+                            return None
+                        raise ChatGPTError.request_failed(code, error.get("message") or "",
+                                                          request_id=stream.response.headers.get("x-request-id"))
+        except APIError as exc:
+            if (getattr(exc, "status_code", None) in (None, 400, 403, 404)
+                    and plan_model_unavailable(exc.code, exc.param)):
+                return None
+            raise
+        raise ResponseIncompleteError("The ChatGPT stream ended before the description was complete.")
+
+    def _send_with_plan(self, params):
+        if self.plan_error:
+            raise ChatGPTError(self.plan_error)
+        token = None
+        try:
+            token = self.login.access_token(self.chatgpt_profile)
+            rejected = None
+            while True:
+                model = self._select_plan_model(token, rejected)
+                result = self._stream_plan_model(token, dict(params, model=model))
+                if result is not None:
+                    return result
+                rejected = model
+        except ResponseIncompleteError:
+            raise
+        except Exception as exc:
+            error = exc
+            if not isinstance(exc, ChatGPTError):
+                response = getattr(exc, "response", None)
+                status = getattr(response, "status_code", None)
+                error = ChatGPTError.request_failed(getattr(exc, "code", None), str(exc), status=status,
+                                                    request_id=getattr(exc, "request_id", None))
+            message = str(error)
+            if token:
+                message = message.replace(token, "[redacted]")
+            self.plan_error = message
+            raise ChatGPTError(message) from None
+
     def _send(self, response_params: Dict[str, Any]) -> Any:
         """Send one Responses API request, translating known parameter rejections."""
         try:
+            if self.chatgpt_profile:
+                return self._send_with_plan(response_params)
             return self.client.responses.create(**response_params)
         except Exception as e:
             if "temperature" in response_params and self._is_unsupported_temperature_error(e):
@@ -1452,7 +1880,7 @@ class ImageDescriber:
         """
         response = self._send(response_params)
         reason = self._incomplete_reason(response)
-        if reason == "max_output_tokens":
+        if reason == "max_output_tokens" and "max_output_tokens" in response_params:
             budget = response_params["max_output_tokens"]
             retry_params = dict(response_params)
             retry_params["max_output_tokens"] = budget * 2
@@ -1469,7 +1897,15 @@ class ImageDescriber:
                 )
         if reason:
             raise ResponseIncompleteError(f"Response was incomplete ({reason}).")
-        text = getattr(response, "output_text", None)
+        if isinstance(response, dict):
+            # Older SDKs can expose the raw response inside a completed stream event.
+            text = "".join(
+                item["text"]
+                for message in response.get("output", []) if message.get("type") == "message"
+                for item in message.get("content", []) if item.get("type") == "output_text"
+            )
+        else:
+            text = getattr(response, "output_text", None)
         if not text or not text.strip():
             raise ValueError("Empty response from API.")
         return text.strip()
@@ -1600,7 +2036,7 @@ class ImageDescriber:
                 short_desc = self._retry_for_short(short_desc, long_desc, problems, label)
 
             return short_desc, long_desc
-        except UnsupportedModelParameterError:
+        except (UnsupportedModelParameterError, ChatGPTError):
             raise
         except Exception as e:
             logger.error(f"Error describing {label}: {str(e)}")
@@ -1651,6 +2087,7 @@ class ImageProcessor:
             self.store.ensure_writable()
             self.describer = ImageDescriber(
                 api_key=self.api_key,
+                chatgpt_profile=config.get("_gid", {}).get("chatgpt_profile"),
                 model=self.model,
                 temperature=self.temperature,
                 max_tokens=self.max_tokens,
@@ -2120,14 +2557,19 @@ class ImageProcessor:
                 for kind, task in jobs:
                     future_to_kind[executor.submit(self._process_job, kind, task)] = kind
                 
+                fatal_error = None
                 for future in as_completed(future_to_kind):
+                    if future.cancelled():
+                        continue
                     result = None
                     try:
                         result = future.result()
-                    except UnsupportedModelParameterError:
-                        for pending_future in future_to_kind:
-                            pending_future.cancel()
-                        raise
+                    except (UnsupportedModelParameterError, ChatGPTError) as exc:
+                        if fatal_error is None:
+                            fatal_error = exc
+                            for pending_future in future_to_kind:
+                                pending_future.cancel()
+                        continue
                     except Exception as e:
                         logger.error(f"Error processing image task: {str(e)}")
 
@@ -2138,6 +2580,8 @@ class ImageProcessor:
                     if result:
                         kind = future_to_kind[future]
                         self._handle_job_result(kind, result)
+                if fatal_error:
+                    raise fatal_error
         finally:
             # Rewrite the workbook with updated entries, including successful results before any failure.
             self.store.write_all()
@@ -2271,6 +2715,14 @@ class CLI:
                         "OriginalFilename, ShortDescription, LongDescription, Context, Composite, SHA1.\n"
                         "For single image files, outputs descriptions directly."
         )
+        accounts = parser.add_mutually_exclusive_group()
+        accounts.add_argument("--login", nargs="?", const="", metavar="PROFILE",
+                              help="Sign in with ChatGPT in your browser. Optionally name a separate account profile.")
+        accounts.add_argument("--logout", action="store_true", help="Sign out of the active GID ChatGPT profile.")
+        accounts.add_argument("--auth-status", action="store_true", help="Show the selected billing method and saved ChatGPT profiles.")
+        accounts.add_argument("-i", "--interactive", "--guided", action="store_true",
+                              help="Choose an image or folder interactively. Uses ChatGPT sign-in unless API-key billing is selected.")
+        parser.add_argument("--auth", choices=("chatgpt", "api-key"), help="Select the billing method for this run.")
         parser.add_argument(
             "path",
             nargs="?",
@@ -2389,6 +2841,16 @@ class CLI:
             sys.exit(1)
         
         args = parser.parse_args()
+        if args.interactive and (args.recurse or args.write_sample_config):
+            parser.error("--interactive accepts one image or folder. Run --recurse and --write-sample-config separately.")
+        if args.login is not None or args.logout or args.auth_status:
+            if any(value != parser.get_default(key) for key, value in vars(args).items()
+                   if key not in ("login", "logout", "auth_status")):
+                parser.error("Run account commands separately from image-processing options.")
+            if args.login and not re.fullmatch(r"[\w.-]{1,64}", args.login):
+                parser.error("Profile names accept up to 64 letters, digits, periods, underscores, or hyphens.")
+        if args.auth == "chatgpt" and args.api_key:
+            parser.error("--auth chatgpt cannot be combined with --api-key")
         if args.force_init and not args.init:
             parser.error("--force-init requires --init")
         if args.write_sample_config and (args.init or args.show_composites):
@@ -2484,6 +2946,7 @@ class CLI:
 
         describer = ImageDescriber(
             api_key=config["api"]["api_key"],
+            chatgpt_profile=config.get("_gid", {}).get("chatgpt_profile"),
             model=config["api"]["model"],
             temperature=config["parameters"]["temperature"],
             max_tokens=config["parameters"]["max_tokens"],
@@ -2515,16 +2978,30 @@ class CLI:
         return args.init or args.show_composites
 
     @staticmethod
-    def ensure_api_key(args: argparse.Namespace, config: Dict[str, Any]) -> None:
-        """Exit if the active mode needs the API but no API key is configured."""
-        if CLI.is_no_api_mode(args) or config["api"].get("api_key"):
+    def select_auth(args: argparse.Namespace, config: Dict[str, Any]) -> None:
+        """Resolve billing once per target, before any image is sent."""
+        if CLI.is_no_api_mode(args):
             return
-        print(
-            "Error: OpenAI API key not provided. Use -k/--api-key, set OPENAI_API_KEY "
-            "environment variable, or add it to config.json.",
-            file=sys.stderr
-        )
-        sys.exit(1)
+        if not args.api_key and args.auth != "api-key":
+            state = ChatGPTLogin().read()
+            name = state["active"]
+            if name or args.auth == "chatgpt":
+                profile = state["profiles"].get(name, {})
+                tokens = profile.get("tokens", {})
+                if ChatGPTLogin.PLAN_SCOPE not in tokens.get("scopes", []):
+                    raise ChatGPTError("Run python gid.py --login and enable ChatGPT plan usage, "
+                                       "or select --auth api-key for API billing.")
+                defaults = Config.DEFAULT_CONFIG["parameters"]
+                if (args.length is not None or args.temperature is not None
+                        or any(config["parameters"][p] != defaults[p] for p in ("max_tokens", "temperature"))):
+                    raise ChatGPTError("ChatGPT plan usage does not support --length or --temperature. "
+                                       "Use the default config values and omit these flags, or choose --auth api-key.")
+                config["_gid"]["chatgpt_profile"] = name
+                logger.info(f"Using ChatGPT plan: {name} ({profile.get('email') or 'verified account'}).")
+                return
+        if not config["api"].get("api_key"):
+            raise ValueError("OpenAI API key not provided. Use --login for ChatGPT plan usage, "
+                             "or supply an API key with OPENAI_API_KEY, --api-key, or config.json.")
 
     @staticmethod
     def process_folder(folder_path: str, args: argparse.Namespace, config: Dict[str, Any]) -> None:
@@ -2539,6 +3016,8 @@ class CLI:
                 processor.show_composites()
             if args.init:
                 processor.init_workbook(force=args.force_init)
+                if args.interactive:
+                    print(f"Descriptions workbook: {os.path.abspath(processor.workbook_path)}")
             return
 
         processor = ImageProcessor(
@@ -2546,6 +3025,8 @@ class CLI:
             config=config
         )
         processor.process_all()
+        if args.interactive:
+            print(f"Descriptions workbook: {os.path.abspath(processor.workbook_path)}")
 
     @staticmethod
     def _path_has_separator(path: str) -> bool:
@@ -2614,13 +3095,95 @@ class CLI:
         for index, folder_path in enumerate(folders, start=1):
             logger.info(f"[{index} of {len(folders)}] {folder_path}")
             config = CLI.get_config(args, target_path=folder_path)
-            CLI.ensure_api_key(args, config)
+            CLI.select_auth(args, config)
             CLI.process_folder(folder_path, args, config)
+
+    @staticmethod
+    def interactive_path(login: Optional[ChatGPTLogin]) -> Optional[str]:
+        print("Choose what to describe.")
+        sign_in_option = "S. Sign in again\n" if login else ""
+        while True:
+            try:
+                choice = input("1. Browse for an image\n2. Browse for a folder\n"
+                               f"{sign_in_option}You can also paste a path. Press Enter to finish.\n> ").strip()
+            except EOFError:
+                return None
+            if not choice:
+                return None
+            if login and choice.lower() == "s":
+                login.login("")
+                continue
+            if choice in ("1", "2"):
+                try:
+                    import tkinter as tk
+                    from tkinter import filedialog
+                except ImportError:
+                    print("The file picker is unavailable. Paste the path from File Explorer.")
+                    continue
+                try:
+                    root = tk.Tk()
+                    try:
+                        root.withdraw()
+                        if choice == "1":
+                            patterns = " ".join("*" + ext for ext in VALID_EXTENSIONS)
+                            choice = filedialog.askopenfilename(parent=root, title="Choose an image to describe",
+                                                                filetypes=[("Images", patterns)])
+                        else:
+                            choice = filedialog.askdirectory(parent=root, title="Choose a folder of images", mustexist=True)
+                    finally:
+                        root.destroy()
+                except tk.TclError:
+                    print("The file picker is unavailable. Paste the path from File Explorer.")
+                    continue
+                if not choice:
+                    continue
+            path = os.path.expanduser(choice.strip('"'))
+            if os.path.isdir(path) or (os.path.isfile(path) and path.lower().endswith(VALID_EXTENSIONS)):
+                return path
+            print("GID could not find an image or folder at that path. Choose or paste another.")
 
     @staticmethod
     def run() -> None:
         """Run the command-line interface."""
         args = CLI.parse_args()
+
+        if args.interactive:
+            login = None
+            if not CLI.is_no_api_mode(args) and args.auth != "api-key" and not args.api_key:
+                login = ChatGPTLogin()
+                profile = login.read()["active"]
+                try:
+                    login.access_token(profile)
+                except ChatGPTSignInRequired:
+                    print("Sign in to ChatGPT in your browser, then return here.")
+                    login.login(profile)
+                args.auth = "chatgpt"
+            args.path = args.path or CLI.interactive_path(login)
+            if not args.path:
+                return
+
+        if args.login is not None or args.logout or args.auth_status:
+            login = ChatGPTLogin()
+            if args.login is not None:
+                login.login(args.login)
+            elif args.logout:
+                login.logout()
+            else:
+                state = login.read()
+                active = state["active"]
+                if active:
+                    print(f"Default billing method: ChatGPT plan (profile {active}).")
+                else:
+                    print("Default billing method: API key when configured.")
+                for name, profile in state["profiles"].items():
+                    tokens = profile.get("tokens")
+                    status = "signed out"
+                    if tokens:
+                        status = "plan usage enabled" if login.PLAN_SCOPE in tokens["scopes"] else "plan usage disabled"
+                    print(f"{name} ({profile.get('email') or 'account unverified'}): {status}")
+                if active:
+                    print(f"Manage plan usage at {login.USAGE}.")
+            return
 
         if args.write_sample_config:
             Config.write_sample_config(args.write_sample_config)
@@ -2643,10 +3206,8 @@ class CLI:
         # Get configuration
         config = CLI.get_config(args)
 
-        # Check for API key unless we're in a no-API mode
-        CLI.ensure_api_key(args, config)
-
         try:
+            CLI.select_auth(args, config)
             # Check if path is a directory or a file
             if os.path.isdir(args.path):
                 CLI.process_folder(args.path, args, config)
@@ -2672,7 +3233,12 @@ class CLI:
 
 def main():
     """Main entry point."""
-    CLI.run()
+    try:
+        CLI.run()
+    except (ChatGPTError, OSError, ImportError) as exc:
+        sys.exit(f"Error: {exc}")
+    except KeyboardInterrupt:
+        sys.exit("Cancelled.")
 
 
 if __name__ == "__main__":
