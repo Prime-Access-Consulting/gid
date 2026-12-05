@@ -10,6 +10,7 @@ Generate short and long textual descriptions for images using the OpenAI API. Th
 - `requirements.txt`: OpenAI SDK, openpyxl (workbooks), Pillow (image preparation), pillow-heif (HEIC photos; Python 3.10+, prebuilt for Windows x64/ARM64, macOS, and Linux), HTTPX, PyJWT with cryptography (ChatGPT sign-in), filelock (serialized refresh), and pywin32 (Windows credential protection)
 - `README.md`: user-facing docs
 - `Start GID.bat`: double-click Windows setup and launcher. Creates a per-user virtual environment and starts `gid.py --interactive`. Accepts a dropped image or folder.
+- `Update GID.bat`: double-click Windows updater. Downloads the main-branch GitHub ZIP with the built-in `curl.exe`, checks that it contains `gid.py`, and unpacks it over its own folder with the built-in `tar.exe --strip-components=1`. Sign-in (`~/.config/gid`), the venv (`%LOCALAPPDATA%\GID\venv`), and `config.json` are outside the ZIP, so they survive. Unpacking replaces the running batch file, so everything from the extract onward is one parenthesized block that cmd has already read; keep it that way. Refuses to run in a git checkout. `.bat` files must keep CRLF (`.gitattributes`).
 
 ## Run Commands
 ```bash
